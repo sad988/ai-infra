@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# docker giả riêng cho test init-ai-project.sh (tests/test-08-*.sh).
+# init-ai-project.sh chỉ gọi `docker compose ...` (không gọi `docker exec`
+# trực tiếp — việc đó nằm trong graph-refresh.sh, được stub trong test).
+#
+# Mọi tham số được ghi vào $GRAPH_MOCK_LOG (một dòng mỗi lần gọi) để test kiểm
+# tra thứ tự lệnh.
+#
+# `compose ... exec ... graphify label`: kiểm tra tiến trình init có đang giữ
+# khoá host của graph-refresh không. GRAPH_INIT_LOCK phải trỏ tới file khoá
+# đã tồn tại (setup_infra tạo sẵn):
+#   - file không tồn tại -> exit 1 (test cấu hình sai, không cho qua)
+#   - flock -n lấy được khoá -> label chạy khi KHÔNG giữ khoá -> exit 1
+#   - flock -n thất bại -> init đang giữ khoá -> exit 0
+# Nếu GRAPH_INIT_LOCK rỗng thì bỏ qua kiểm tra (vẫn exit 0).
+#
+# Mọi lệnh khác (compose version, compose up, ...) -> exit 0.
+set -uo pipefail
+
+LOG="${GRAPH_MOCK_LOG:-/dev/null}"
+{ printf 'docker'; printf ' %s' "$@"; printf '\n'; } >>"$LOG" 2>/dev/null || true
+
+joined=" $* "
+case "$joined" in
+    *" exec "*"graphify"*" label "*|*" exec "*"graphify label "*)
+        if [ -n "${GRAPH_INIT_LOCK:-}" ]; then
+            # File khoá phải tồn tại (test tạo sẵn trong setup_infra); thiếu
+            # file nghĩa là test/mock bị cấu hình sai -> báo lỗi, không cho qua.
+            if [ ! -f "$GRAPH_INIT_LOCK" ]; then
+                echo "mock docker: GRAPH_INIT_LOCK trỏ file không tồn tại: $GRAPH_INIT_LOCK" >&2
+                exit 1
+            fi
+            # flock -n lấy được khoá = init KHÔNG giữ khoá khi label chạy.
+            if flock -n "$GRAPH_INIT_LOCK" true 2>/dev/null; then
+                echo "mock docker: graphify label chạy khi KHÔNG giữ khoá graph-refresh" >&2
+                exit 1
+            fi
+        fi
+        ;;
+esac
+exit 0

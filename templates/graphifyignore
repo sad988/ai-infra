@@ -1,0 +1,24 @@
+# Mẫu .graphifyignore cho dự án mới — init-ai-project.sh sao chép file này vào gốc dự án
+# khi dự án chưa có .graphifyignore. Quy tắc giống .gitignore: một mẫu mỗi dòng,
+# '/' ở cuối = chỉ thư mục, mẫu không neo ('/' đầu) khớp ở mọi cấp thư mục.
+#
+# Sáu mẫu BẮT BUỘC (rác của công cụ, không phải code):
+.artifacts/
+.paseo/
+.gstack/
+.claude/
+.agents/
+graphify-out/
+#
+# Thư mục build / dependency / sinh tự động thường gặp (thêm bớt theo dự án):
+node_modules/
+target/
+build/
+dist/
+.nuxt/
+.output/
+coverage/
+logs/
+#
+# File bí mật — không đưa vào đồ thị:
+.env*
