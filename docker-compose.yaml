@@ -131,6 +131,12 @@ services:
     volumes:
       # Mount thư mục chứa tất cả dự án để Graphify đọc/ghi được mọi repo.
       - ${WORKSPACE_DIR}:/workspace
+      # Cùng thư mục, mount thêm ở đúng đường dẫn host: agent chạy trên host (Claude Code, OpenCode,
+      # Antigravity, Devin) truyền thẳng project_path là thư mục gốc repo, không phải đổi sang /workspace.
+      - ${WORKSPACE_DIR}:${WORKSPACE_DIR}
+      # Đồ thị của chính repo ai-infra (nằm ngoài WORKSPACE_DIR). Chỉ mount graphify-out, chỉ đọc:
+      # container không thấy .env hay backup/. Dựng lại trên host: cd ~/ai-infra && graphify update .
+      - ./graphify-out:${INFRA_DIR:-/srv/ai-infra}/graphify-out:ro
       # Provider LLM tuỳ chỉnh cho `graphify label` (không chứa key; key chỉ truyền lúc chạy label).
       - ./graphify-providers.json:/etc/graphify/providers.json:ro
     networks:
@@ -143,7 +149,29 @@ services:
       retries: 5
       start_period: 10s
 
+  # Cổng loopback cho sandbox OpenCode (profile "cli"). File cấu hình MCP của các dự án trỏ tới
+  # 127.0.0.1:8888 và 127.0.0.1:8889 để agent chạy trên host dùng được. Trong sandbox, hai địa chỉ đó
+  # được chuyển tiếp tới hindsight-api và graphify-mcp, nên cùng một file chạy được ở cả hai nơi.
+  mcp-loopback:
+    image: alpine/socat:1.8.0.3
+    container_name: opencode-mcp-loopback
+    profiles: ["cli"]
+    init: true
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        socat TCP-LISTEN:8888,bind=127.0.0.1,fork,reuseaddr TCP:hindsight-api:8888 &
+        exec socat TCP-LISTEN:8889,bind=127.0.0.1,fork,reuseaddr TCP:graphify-mcp:8889
+    depends_on:
+      hindsight-api:
+        condition: service_healthy
+      graphify-mcp:
+        condition: service_healthy
+    networks:
+      - ai-net
+
   # 4. OpenCode CLI chạy trong sandbox (profile "cli", chỉ chạy khi gọi `run opencode`)
+  # Dùng chung network namespace với mcp-loopback (vẫn ở mạng ai-net, không phải mạng host).
   # Chạy bằng UID/GID host để file OpenCode sửa trong dự án không thuộc root.
   # HOME là tmpfs ghi được; chỉ 4 thư mục OpenCode của host được mount vào đúng chỗ XDG mặc định.
   opencode:
@@ -155,10 +183,9 @@ services:
     stdin_open: true
     tty: true
     depends_on:
-      hindsight-api:
-        condition: service_healthy
-      graphify-mcp:
-        condition: service_healthy
+      mcp-loopback:
+        condition: service_started
+    network_mode: "service:mcp-loopback"
     environment:
       HOME: /home/opencode
       OPENCODE_API_KEY: ${OPENCODE_API_KEY:-}
@@ -171,8 +198,6 @@ services:
       - ${HOME}/.local/share/opencode:/home/opencode/.local/share/opencode
       - ${HOME}/.local/state/opencode:/home/opencode/.local/state/opencode
       - ${HOME}/.cache/opencode:/home/opencode/.cache/opencode
-    networks:
-      - ai-net
 
 volumes:
   hindsight_pgdata:

@@ -63,7 +63,8 @@ if ! dc up -d --wait --wait-timeout 300; then
 fi
 
 # --- 3. Tạo opencode.json nếu chưa có ---
-# Hostname hindsight-api / graphify-mcp chỉ phân giải được bên trong sandbox OpenCode (mạng ai-net).
+# Dùng 127.0.0.1 để OpenCode chạy trên host kết nối được; trong sandbox, service mcp-loopback
+# (docker-compose.yaml) chuyển tiếp hai cổng này tới hindsight-api và graphify-mcp.
 if [ -f "$PROJECT_DIR/opencode.json" ]; then
     echo "⚠️  Đã có sẵn opencode.json, bỏ qua bước tạo mới."
 else
@@ -75,12 +76,12 @@ else
     "servers": {
       "hindsight": {
         "type": "remote",
-        "url": "http://hindsight-api:8888/mcp/${PROJECT_SLUG}/",
+        "url": "http://127.0.0.1:8888/mcp/${PROJECT_SLUG}/",
         "oauth": false
       },
       "graphify": {
         "type": "remote",
-        "url": "http://graphify-mcp:8889/mcp",
+        "url": "http://127.0.0.1:8889/mcp",
         "oauth": false
       }
     }

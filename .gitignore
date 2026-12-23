@@ -8,3 +8,5 @@ backup/
 # Dữ liệu cục bộ của công cụ
 .zword/
 .artifacts/
+# Đồ thị Graphify của chính repo này (dựng trên host, xem docker-compose.yaml)
+graphify-out/
