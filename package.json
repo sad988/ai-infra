@@ -1,0 +1,9 @@
+{
+  "name": "ai-agent-infra",
+  "private": true,
+  "type": "module",
+  "description": "Hạ tầng AI agent: graph-refresh, init-ai-project, docker-compose",
+  "devDependencies": {
+    "vitest": "5.1.2"
+  }
+}

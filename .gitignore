@@ -8,3 +8,6 @@ backup/
 # Dữ liệu cục bộ của công cụ
 .zword/
 .artifacts/
+
+# Dependencies của test formal (vitest)
+node_modules/

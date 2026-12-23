@@ -1,0 +1,290 @@
+#!/usr/bin/env bash
+# docker giả cho tests/ — đặt trong PATH thay `docker` thật.
+# Mọi tham số nhận được được ghi vào $GRAPH_MOCK_LOG (một dòng mỗi lần gọi).
+#
+# `docker inspect`: phân biệt --format '{{.Image}}' (in ID image giả) và
+# '{{.State.Running}}' (in true/false theo GRAPH_MOCK_CONTAINER_RUNNING,
+# mặc định true). inspect khác -> in image id.
+#
+# `docker exec ... CONTAINER CMD...`: nhận diện ĐÚNG lệnh graphify theo từng
+# đối số (arg "graphify" theo sau là "update" hoặc "label"); lệnh khác
+# (flock, timeout, ...) -> exit 0, không cần kịch bản.
+# Cờ exec được kiểm tra như docker thật: '-T' (chỉ có ở compose exec) và cờ
+# lạ -> exit 125 "unknown shorthand flag".
+#
+# Lệnh bắt đầu bằng 'flock' được phân biệt:
+#   - CÓ 'graphify' phía sau (lệnh dựng): GRAPH_MOCK_BUILD_LOCK_TIMEOUT=1
+#     mô phỏng hết giờ chờ khoá -> exit 75.
+#   - KHÔNG có graphify (lệnh thăm dò khoá của recover/finish_build/restore):
+#     chờ file $GRAPH_MOCK_STATE_DIR/flock-held biến mất tối đa theo '-w N'
+#     (mặc định 0 -> thất bại ngay); GRAPH_MOCK_FLOCK_FAIL=1 ép thất bại;
+#     mã thoát khi lấy được khoá = GRAPH_MOCK_FLOCK_RC (mặc định 0).
+#
+# inspect: GRAPH_MOCK_INSPECT_FAIL=1 -> inspect lỗi; GRAPH_MOCK_CONTAINER_EXISTS=0
+# -> "No such container"; GRAPH_MOCK_DOCKER_DOWN=1 -> mọi lệnh docker đều lỗi
+# (daemon chết, kể cả 'docker ps -a').
+#
+# Hành vi `graphify update` chọn bằng GRAPHIFY_MOCK_SCENARIO:
+#   ok               tăng node, ghi graph.json/manifest hợp lệ, exit 0
+#   shrink-accepted   giảm ~5% node (trong ngưỡng), exit 0
+#   shrink-refused    giảm GRAPH_MOCK_SHRINK_PCT% (mặc định 50) node:
+#                     không --force -> exit 1 như graphify thật;
+#                     có --force -> ghi graph mới, exit 0
+#   shrink-over       giảm GRAPH_MOCK_SHRINK_PCT% node nhưng exit 0
+#                     (graphify tự chấp nhận mức giảm vượt ngưỡng)
+#   missing-dep       cảnh báo "a dependency is missing ... (#1745)", exit 0
+#   fail-dep          như missing-dep nhưng exit 1 (rc!=0 + cảnh báo dep)
+#   bad-json          ghi graph.json không phải JSON, exit 0
+#   fail              exit 1, không ghi gì
+#   refuse-no-count   "Refusing to overwrite" nhưng KHÔNG kèm số node, exit 1
+#   slow              ngủ GRAPH_MOCK_SLOW giây rồi như 'ok'
+#   kill-after-write  ghi graph.json rồi kill -9 tiến trình cha (mô phỏng
+#                     script host bị giết ngay sau khi graph.json bị thay)
+# Thiếu hoặc sai GRAPHIFY_MOCK_SCENARIO -> báo lỗi, exit 1 (test phải hỏng).
+set -uo pipefail
+
+LOG="${GRAPH_MOCK_LOG:-/dev/null}"
+{ printf 'docker'; printf ' %s' "$@"; printf '\n'; } >>"$LOG" 2>/dev/null || true
+
+cmd="${1:-}"
+# Daemon chết: mọi lệnh docker đều thất bại.
+if [ "${GRAPH_MOCK_DOCKER_DOWN:-0}" = "1" ]; then
+    echo "mock docker: cannot connect to the docker daemon" >&2
+    exit 1
+fi
+case "$cmd" in
+    inspect)
+        if [ "${GRAPH_MOCK_INSPECT_FAIL:-0}" = "1" ]; then
+            echo "mock docker: inspect lỗi (GRAPH_MOCK_INSPECT_FAIL)" >&2
+            exit 1
+        fi
+        if [ "${GRAPH_MOCK_CONTAINER_EXISTS:-1}" = "0" ]; then
+            echo "mock docker: No such container: $GRAPH_CONTAINER" >&2
+            exit 1
+        fi
+        joined="$(printf '%s ' "$@")"
+        case "$joined" in
+            *State.Running*) printf '%s\n' "${GRAPH_MOCK_CONTAINER_RUNNING:-true}" ;;
+            *) printf '%s\n' "${GRAPH_MOCK_IMAGE_ID:-sha256:mock-graphify-image}" ;;
+        esac
+        exit 0
+        ;;
+    exec) ;;
+    compose|version|info|ps|images|--version|-v)
+        exit 0
+        ;;
+    *)
+        echo "mock docker: lệnh không hỗ trợ: ${cmd:-<rỗng>}" >&2
+        exit 1
+        ;;
+esac
+
+# --- parse `docker exec [opts] CONTAINER CMD...` ---
+# Cờ exec theo docker thật: -T KHÔNG tồn tại (chỉ có ở docker compose exec),
+# cờ lạ -> exit 125 như docker thật.
+shift  # bỏ 'exec'
+workdir=""
+container=""
+cmd_args=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -i|--interactive|-t|--tty|-it|-d|--detach|--privileged) shift ;;
+        -e|--env|-u|--user|--env-file) shift 2 ;;
+        -e*|-u*) shift ;;
+        -w|--workdir) workdir="${2:-}"; shift 2 ;;
+        -w*) workdir="${1#-w}"; shift ;;
+        --) shift; break ;;
+        -*) echo "mock docker: unknown shorthand flag: $1" >&2; exit 125 ;;
+        *) container="$1"; shift; cmd_args=("$@"); break ;;
+    esac
+done
+
+# Nhận diện lệnh graphify theo từng đối số: arg "graphify" + arg kế tiếp.
+graphify_cmd=""
+for ((i = 0; i < ${#cmd_args[@]} - 1; i++)); do
+    if [ "${cmd_args[$i]}" = "graphify" ]; then
+        graphify_cmd="${cmd_args[$((i + 1))]}"
+        break
+    fi
+done
+
+# Lệnh bắt đầu bằng 'flock': phân biệt lệnh dựng (có graphify) và lệnh thăm dò
+# khoá (recover_inflight / finish_build: 'flock ... true', không có graphify).
+if [ "${cmd_args[0]:-}" = "flock" ]; then
+    if [ -n "$graphify_cmd" ]; then
+        # lệnh dựng: mô phỏng hết giờ chờ khoá trong container (flock -E 75)
+        [ "${GRAPH_MOCK_BUILD_LOCK_TIMEOUT:-0}" = "1" ] && exit 75
+    else
+        # lệnh thăm dò khoá: 'flock -w N ... true' — chờ file flock-held biến
+        # mất (tiến trình ảo nhả khoá) tối đa N giây rồi mới trả kết quả;
+        # GRAPH_MOCK_FLOCK_FAIL=1 ép thất bại ngay, GRAPH_MOCK_FLOCK_RC đổi
+        # mã thoát khi lấy được khoá.
+        if [ "${GRAPH_MOCK_FLOCK_FAIL:-0}" = "1" ]; then exit 1; fi
+        probe_wait=0 prev_a=""
+        for a in "${cmd_args[@]}"; do
+            [ "$prev_a" = "-w" ] && probe_wait="$a"
+            prev_a="$a"
+        done
+        [[ "$probe_wait" =~ ^[0-9]+$ ]] || probe_wait=0
+        probe_deadline=$(( $(date +%s) + probe_wait ))
+        while [ -f "${GRAPH_MOCK_STATE_DIR:-/nonexistent}/flock-held" ]; do
+            [ "$(date +%s)" -ge "$probe_deadline" ] && exit 1
+            sleep 0.2
+        done
+        exit "${GRAPH_MOCK_FLOCK_RC:-0}"
+    fi
+fi
+# Lệnh 'sh -c ...' của container_restore_lock / container_restore_unlock:
+#   acquire: sh -c "flock -w N LOCK sh -c 'echo GR_LOCKED; exec sleep DUR'"
+#     -> tôn trọng khoá ảo flock-held (client-dies, test thủ công) rồi chạy
+#        flock THẬT trên $GRAPH_MOCK_STATE_DIR/container.lock — tiến trình
+#        'sleep DUR' giữ khoá thật, nên tiến trình flock -w mồ côi do TEST
+#        tạo cũng phải xếp hàng đúng nghĩa. DUR được kẹp bởi
+#        GRAPH_MOCK_HOLD_MAX (mặc định 25s) để holder mồ côi không giữ khoá
+#        hàng giờ; giá trị sleep THẬT ghi vào hold-active để release pkill
+#        đúng tiến trình.
+#   release: sh -c "pkill -f 'sleep DUR'" -> pkill THẬT tiến trình sleep của
+#        holder (tra hold-active để biết dur đã kẹp), dọn file trạng thái.
+if [ "${cmd_args[0]:-}" = "sh" ]; then
+    joined="$(printf '%s ' "${cmd_args[@]}")"
+    case "$joined" in
+        *GR_LOCKED*)
+            # GRAPH_MOCK_FLOCK_FAIL=1: không lấy được khoá container (tương
+            # đương probe cũ bị ép thất bại).
+            [ "${GRAPH_MOCK_FLOCK_FAIL:-0}" = "1" ] && exit 1
+            # '-w N' và 'sleep N' nằm TRONG chuỗi -c (một đối số).
+            hold_wait="$(printf '%s' "$joined" | grep -oE '\-w [0-9]+' | grep -oE '[0-9]+' | head -n1)"
+            [[ "$hold_wait" =~ ^[0-9]+$ ]] || hold_wait=0
+            hold_dur="$(printf '%s' "$joined" | grep -oE 'sleep [0-9]+' | grep -oE '[0-9]+' | head -n1)"
+            [ -n "$hold_dur" ] || hold_dur=3600
+            state="${GRAPH_MOCK_STATE_DIR:-/nonexistent}"
+            hold_deadline=$(( $(date +%s) + hold_wait ))
+            while [ -f "$state/flock-held" ]; do
+                [ "$(date +%s)" -ge "$hold_deadline" ] && exit 1
+                sleep 0.2
+            done
+            hmax="${GRAPH_MOCK_HOLD_MAX:-25}"
+            [ "$hold_dur" -gt "$hmax" ] && hold_dur="$hmax"
+            exec flock -w "$hold_wait" "$state/container.lock" \
+                sh -c "echo $hold_dur > '$state/hold-active'; echo GR_LOCKED; exec sleep $hold_dur"
+            ;;
+        *pkill*'sleep'*)
+            rel_dur="$(cat "${GRAPH_MOCK_STATE_DIR:-/nonexistent}/hold-active" 2>/dev/null)"
+            [ -n "$rel_dur" ] || rel_dur="$(printf '%s' "$joined" | grep -oE 'sleep [0-9]+' | grep -oE '[0-9]+' | head -n1)"
+            [ -n "$rel_dur" ] && pkill -f "^sleep $rel_dur\$" 2>/dev/null
+            rm -f "${GRAPH_MOCK_STATE_DIR:-/nonexistent}/hold-active"
+            exit 0
+            ;;
+    esac
+fi
+# Không phải lệnh graphify (timeout/true/...) -> thành công, không cần kịch bản.
+[ -n "$graphify_cmd" ] || exit 0
+
+# Kịch bản bắt buộc và phải nằm trong danh sách.
+SCEN="${GRAPHIFY_MOCK_SCENARIO:-}"
+case "$SCEN" in
+    ok|shrink-accepted|shrink-refused|shrink-over|missing-dep|bad-json|fail|fail-dep|slow|kill-after-write|refuse-no-count|client-dies) ;;
+    *)
+        echo "mock docker: GRAPHIFY_MOCK_SCENARIO thiếu hoặc không hợp lệ: '$SCEN'" >&2
+        exit 1
+        ;;
+esac
+
+# `graphify label ...` — chỉ cần ghi nhận, không làm gì (đường cập nhật định kỳ
+# không được gọi lệnh này; test REQ-5 kiểm tra điều đó qua file log).
+if [ "$graphify_cmd" = "label" ]; then
+    exit 0
+fi
+[ "$graphify_cmd" = "update" ] || exit 0
+
+# --- resolve thư mục làm việc: /workspace/<rel> -> $WORKSPACE_DIR/<rel> ---
+case "$workdir" in
+    /workspace/*) proj="${WORKSPACE_DIR:?mock docker: thiếu WORKSPACE_DIR}/${workdir#/workspace/}" ;;
+    *) proj="$workdir" ;;
+esac
+[ -n "$proj" ] || { echo "mock docker: không xác định được workdir" >&2; exit 1; }
+mkdir -p "$proj/graphify-out"
+gj="$proj/graphify-out/graph.json"
+mf="$proj/graphify-out/manifest.json"
+bs="$proj/graphify-out/.graphify_build_state.json"
+
+# graph.json thật có "nodes" là MẢNG và khoá "links" (không phải "edges").
+old=1000
+if [ -f "$gj" ]; then
+    old="$(jq -r 'if (.nodes|type)=="array" then (.nodes|length) else 1000 end' "$gj" 2>/dev/null || printf '1000')"
+    [[ "$old" =~ ^[0-9]+$ ]] || old=1000
+fi
+
+force=0
+for a in "${cmd_args[@]}"; do [ "$a" = "--force" ] && force=1; done
+pct="${GRAPH_MOCK_SHRINK_PCT:-50}"
+[[ "$pct" =~ ^[0-9]+$ ]] || pct=50
+
+new="$old"
+case "$SCEN" in
+    ok|slow|kill-after-write) new=$((old + 25)) ;;
+    shrink-accepted) new=$((old - old * 5 / 100)); [ "$new" -lt 1 ] && new=1 ;;
+    shrink-refused|shrink-over) new=$((old - old * pct / 100)); [ "$new" -lt 1 ] && new=1 ;;
+    missing-dep|bad-json|fail-dep) new=$((old + 10)) ;;
+    fail) exit 1 ;;
+esac
+
+# graphify thật từ chối ghi khi đồ thị mới ít node hơn và không có --force.
+if [ "$SCEN" = "shrink-refused" ] && [ "$force" = 0 ]; then
+    echo "new graph has $new nodes but existing graph.json has $old nodes. Refusing to overwrite" >&2
+    exit 1
+fi
+if [ "$SCEN" = "refuse-no-count" ]; then
+    echo "Refusing to overwrite: rebuilt graph looks smaller than the existing one" >&2
+    exit 1
+fi
+
+# client-dies: client docker (tiến trình mock) bị giết -> exit 1 ngay, nhưng
+# 'tiến trình trong container' vẫn chạy: giữ khoá (file flock-held) rồi ghi
+# graph.json mới sau vài giây — mô phỏng build sống sót sau khi client chết.
+if [ "$SCEN" = "client-dies" ]; then
+    _cd_state="${GRAPH_MOCK_STATE_DIR:?mock docker: thiếu GRAPH_MOCK_STATE_DIR}"
+    : > "$_cd_state/flock-held"
+    ( exec {fd}>"$_cd_state/container.lock" 2>/dev/null && flock "$fd" 2>/dev/null
+      sleep "${GRAPH_MOCK_CLIENT_DIES_DELAY:-2}"
+      rm -f "$_cd_state/flock-held"
+      jq -n --argjson n "$((old + 50))" '{nodes:[range($n)|{id:.}],links:[]}' > "$gj"
+      printf '{"files":[]}\n' > "$mf"
+    ) &
+    exit 1
+fi
+
+[ "$SCEN" = "slow" ] && sleep "${GRAPH_MOCK_SLOW:-3}"
+
+# Ghi kết quả (bad-json cố tình ghi graph.json hỏng; kill-after-write ghi xong
+# rồi giết tiến trình cha để mô phỏng script host chết giữa chừng).
+if [ "$SCEN" = "bad-json" ]; then
+    printf '{"nodes": broken json\n' > "$gj"
+else
+    jq -n --argjson n "$new" '{nodes:[range($n)|{id:.}], links:[], project:"mock"}' > "$gj"
+fi
+printf '{"files":[],"generated_at":"mock"}\n' > "$mf"
+# scan_root giống graphify thật: đường dẫn /workspace/<rel> trong container.
+_mock_rel="${proj#"${WORKSPACE_DIR}/"}"
+printf '{"nodes":%s,"scenario":"%s","scan_root":"/workspace/%s"}\n' "$new" "$SCEN" "$_mock_rel" > "$bs"
+
+# Cảnh báo dependency theo định dạng THẬT của graphify: đếm số file theo đuôi
+# không parse được + gợi ý extra cần cài (nhiều đuôi file, nhiều extra).
+dep_warning() {
+    echo '⚠️  Warning: 334 .sql file(s) contributed nothing to the graph; 12 .graphql file(s) contributed nothing; install missing extras via pip install "graphifyy[sql,graphql]" (#1745)' >&2
+}
+if [ "$SCEN" = "missing-dep" ]; then
+    dep_warning
+fi
+# fail-dep: graphify thoát mã lỗi NHƯNG log vẫn có cảnh báo dependency (nhiều
+# dòng: 'failed to load' + dòng (#1745) nhiều đuôi file/extra) — lý do từ chối
+# phải nêu dependency trước, kèm đuôi file và extra.
+if [ "$SCEN" = "fail-dep" ]; then
+    echo "⚠️  Warning: a dependency failed to load for 'src/generated/parser.pb'" >&2
+    dep_warning
+    exit 1
+fi
+if [ "$SCEN" = "kill-after-write" ]; then
+    kill -9 "$PPID" 2>/dev/null || true
+fi
+exit 0

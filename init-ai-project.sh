@@ -115,9 +115,21 @@ if [ -e "$PROJECT_DIR/.git" ]; then
     fi
 fi
 
+# --- 5b. Tạo .graphifyignore nếu chưa có (loại thư mục không phải mã nguồn) ---
+# File đã có thì giữ nguyên — người dùng tự chỉnh danh sách loại trừ.
+if [ -e "$PROJECT_DIR/.git" ] && [ ! -f "$PROJECT_DIR/.graphifyignore" ]; then
+    cp "$INFRA_DIR/graphifyignore.template" "$PROJECT_DIR/.graphifyignore"
+    echo "✅ Đã tạo .graphifyignore"
+fi
+
 # --- 6. Tạo/cập nhật đồ thị cấu trúc code (AST, không gọi LLM) ---
-echo "🕸️  Đang quét mã nguồn và tạo đồ thị Graphify..."
-dc exec -T -w "$CONTAINER_PROJECT_DIR" graphify-mcp graphify update .
+# Đi qua graph-refresh.sh: cùng đường cập nhật định kỳ (dấu vết HEAD, dựng trong
+# container graphify-server, khoá + timeout + đánh giá an toàn). --create cho
+# dự án chưa có graphify-out; --wait để chờ khi timer đang dựng; --always để
+# giữ nguyên hành vi cũ: chạy lại init luôn cập nhật cả thay đổi chưa commit
+# (dấu vết chỉ theo dõi commit, không theo working tree).
+echo "🕸️  Đang quét mã nguồn và tạo đồ thị Graphify (qua graph-refresh.sh)..."
+"$INFRA_DIR/graph-refresh.sh" update --project "$PROJECT_DIR" --create --wait --always
 
 # --- 7. Đặt tên cụm (community) bằng LLM Gemini (tắt: GRAPHIFY_LABEL=off trong .env) ---
 # Gửi tên node/file của đồ thị (không gửi nội dung file) tới Google Gemini.
@@ -129,6 +141,13 @@ if [ "${GRAPHIFY_LABEL:-on}" = "on" ]; then
     LABEL_MODEL="${LABEL_MODEL:-gemini-3.8-flash}"
     echo "🏷️  Đang đặt tên cụm bằng LLM (gemini/${LABEL_MODEL})..."
     LABEL_LOG="$(mktemp)"
+    # graphify label ghi vào graphify-out/ — phải giữ CÙNG khoá host với
+    # graph-refresh.sh, nếu không timer/update có thể đang dựng graph cùng lúc.
+    # Chờ tối đa 10 phút; hết giờ thì bỏ qua (an toàn hơn là ghi đua).
+    GR_LOCK="$("$INFRA_DIR/graph-refresh.sh" lock-path 2>/dev/null || true)"
+    LBL_FD=""
+    if [ -n "$GR_LOCK" ] && { exec {LBL_FD}>"$GR_LOCK"; } 2>/dev/null \
+        && flock -w 600 "$LBL_FD" 2>/dev/null; then
     # Model reasoning tiêu token đầu ra cho phần suy luận; trần mặc định của graphify (~800 token/lô)
     # khiến lô trả về rỗng -> nâng trần (chỉ là giới hạn trên, tính phí theo token dùng thật).
     # graphify label trả mã thoát 0 ngay cả khi rơi về tên tạm, nên phải kiểm tra log để biết kết quả thật.
@@ -142,6 +161,10 @@ if [ "${GRAPHIFY_LABEL:-on}" = "on" ]; then
         fi
     else
         echo "⚠️  Đặt tên cụm thất bại (đồ thị vẫn đã cập nhật, cụm giữ tên tạm). Chạy lại script để thử lại." >&2
+    fi
+    rm -f "$LABEL_LOG"
+    else
+        echo "⚠️  Bỏ qua đặt tên cụm: graph-refresh đang giữ khoá quá 10 phút (đang dựng đồ thị). Chạy lại script sau." >&2
     fi
     rm -f "$LABEL_LOG"
 else

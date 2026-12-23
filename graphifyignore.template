@@ -1,0 +1,10 @@
+# .graphifyignore — loại đường dẫn khỏi đồ thị Graphify (cú pháp giống .gitignore).
+# Repo gốc của dự án luôn được giữ trong dấu vết; mẫu này chỉ ảnh hưởng repo/thư
+# mục git LỒNG bên trong dự án. Thư mục không phải mã nguồn hoặc do công cụ khác
+# sinh ra không cần đưa vào đồ thị.
+.artifacts/
+.paseo/
+.gstack/
+.claude/
+.agents/
+graphify-out/
