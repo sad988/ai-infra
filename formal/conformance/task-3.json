@@ -1,0 +1,39 @@
+{
+  "task": "mem3-report",
+  "description": "MEM-3 báo cáo/kiểm chứng: vòng bank tạm tmp-mem3-* trên Hindsight thật (tự tạo bank, ngày gốc, tag, metadata, chạy lại, rollback chọn lọc), tài liệu vận hành, báo cáo chạy thử bank memory thật. Property tests FP-2/FP-4/FP-5 chạy trên code thật của worktree này.",
+  "testCommand": ["npx", "vitest", "run", "tests/formal"],
+  "properties": {
+    "FP-2": {
+      "codeRefs": [
+        "memory-migrate/apply.mjs#applyPlan",
+        "memory-migrate/apply.mjs#operationIdFor",
+        "memory-migrate/plan.mjs#checkTargetDuplicate"
+      ],
+      "propertyTests": [
+        "tests/formal/mem3-fp.test.mjs > FP-2 apply-idempotent + không ghi đè > rerun cùng migration -> alreadyDone 0 POST; migration khác -> vẫn không ghi đè; doc_id có sẵn -> skip"
+      ]
+    },
+    "FP-4": {
+      "codeRefs": [
+        "memory-migrate/apply.mjs#applyPlan",
+        "memory-migrate/hindsight-writer.mjs#assertWritableBank",
+        "memory-migrate.mjs#cmdPlan"
+      ],
+      "propertyTests": [
+        "tests/formal/mem3-fp.test.mjs > FP-4 source-preserved + writable whitelist > chạy thử (CLI) không đổi gì: mọi request là GET, snapshot bank giữ nguyên",
+        "tests/formal/mem3-fp.test.mjs > FP-4 source-preserved + writable whitelist > apply: bank nguồn giữ nguyên, doc có sẵn ở đích được giữ, doc mới mang dấu migration",
+        "tests/formal/mem3-fp.test.mjs > FP-4 source-preserved + writable whitelist > assertWritableBank: chỉ 3 bank đích + tmp-mem3-*, mọi bank khác ném WritableBankError"
+      ]
+    },
+    "FP-5": {
+      "codeRefs": [
+        "memory-migrate/rollback.mjs#rollbackMigration",
+        "memory-migrate/rollback.mjs#isMigrationDoc",
+        "memory-migrate/apply.mjs#applyPlan"
+      ],
+      "propertyTests": [
+        "tests/formal/mem3-fp.test.mjs > FP-5 rollback-restores-target > apply rồi rollback --migration trả bank đích về đúng danh sách document ban đầu"
+      ]
+    }
+  }
+}
