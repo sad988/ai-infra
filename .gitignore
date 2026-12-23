@@ -1,0 +1,10 @@
+# Secret và bản sao có chứa secret
+.env
+.env.*
+!.env.example
+backup/
+*.bak
+*.bak-*
+# Dữ liệu cục bộ của công cụ
+.zword/
+.artifacts/

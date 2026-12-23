@@ -1,0 +1,130 @@
+name: ai-agent-infra
+
+# Biến lấy từ .env cùng thư mục (xem chú thích trong .env).
+services:
+  # 1. PostgreSQL + pgvector cho Hindsight (không publish cổng ra host)
+  hindsight-db:
+    image: pgvector/pgvector:pg16
+    container_name: hindsight-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - hindsight_pgdata:/var/lib/postgresql/data
+    networks:
+      - ai-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # 2. Hindsight: trí nhớ dài hạn (API :8888 + Control Plane UI :9999)
+  # Bản slim không bundle model local nên KHÔNG tải gì từ Hugging Face:
+  #   - LLM       -> OpenCode Go (provider opencode-go)
+  #   - Embedding -> OpenCode Go (API embeddings chuẩn OpenAI)
+  #   - Reranker  -> rrf (thuần thuật toán, không cần model)
+  hindsight-api:
+    image: ghcr.io/vectorize-io/hindsight:latest-slim
+    container_name: hindsight-server
+    restart: unless-stopped
+    depends_on:
+      hindsight-db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8888:8888"
+      - "127.0.0.1:9999:9999"
+    environment:
+      HINDSIGHT_API_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@hindsight-db:5432/${POSTGRES_DB}
+      # ID cố định để task dở dang được nhận lại sau khi container khởi động lại.
+      HINDSIGHT_API_WORKER_ID: hindsight-local
+      HINDSIGHT_API_LLM_PROVIDER: ${HINDSIGHT_LLM_PROVIDER}
+      HINDSIGHT_API_LLM_API_KEY: ${GEMINI_API_KEY:-}
+      HINDSIGHT_API_LLM_MODEL: ${HINDSIGHT_LLM_MODEL}
+      HINDSIGHT_API_EMBEDDINGS_PROVIDER: google
+      HINDSIGHT_API_EMBEDDINGS_GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      HINDSIGHT_API_EMBEDDINGS_GEMINI_MODEL: ${HINDSIGHT_EMBEDDINGS_MODEL}
+      HINDSIGHT_API_EMBEDDINGS_GEMINI_OUTPUT_DIMENSIONALITY: "1536"
+      HINDSIGHT_API_RERANKER_PROVIDER: rrf
+      # Knowledge banks mặc định dùng embedder local (EmbeddingGemma) -> tắt vì chỉ dùng memory banks.
+      HINDSIGHT_API_ENABLE_KB: "false"
+    # Cho worker tối đa 60s trả lại task khi dừng (khuyến nghị của Hindsight).
+    stop_grace_period: 75s
+    networks:
+      - ai-net
+    healthcheck:
+      # Image không có HEALTHCHECK sẵn và không đảm bảo có curl; python nằm trong PATH của image.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8888/health', timeout=4)"]
+      interval: 10s
+      timeout: 6s
+      retries: 12
+      start_period: 40s
+
+  # 3. Graphify MCP server dùng chung cho mọi dự án (build từ Dockerfile.graphify)
+  # Chạy bằng UID/GID host nên graphify-out/ tạo ra thuộc về user, không phải root.
+  graphify-mcp:
+    build:
+      context: .
+      dockerfile: Dockerfile.graphify
+      args:
+        GRAPHIFY_VERSION: ${GRAPHIFY_VERSION:-0.9.127}
+    image: ai-agent-infra-graphify:${GRAPHIFY_VERSION:-0.9.127}
+    container_name: graphify-server
+    restart: unless-stopped
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    ports:
+      - "127.0.0.1:8889:8889"
+    volumes:
+      # Mount thư mục chứa tất cả dự án để Graphify đọc/ghi được mọi repo.
+      - ${WORKSPACE_DIR}:/workspace
+      # Provider LLM tuỳ chỉnh cho `graphify label` (không chứa key; key chỉ truyền lúc chạy label).
+      - ./graphify-providers.json:/etc/graphify/providers.json:ro
+    networks:
+      - ai-net
+    healthcheck:
+      # Endpoint /mcp cần handshake MCP nên chỉ kiểm tra cổng đã nhận kết nối.
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8889), 3).close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # 4. OpenCode CLI chạy trong sandbox (profile "cli", chỉ chạy khi gọi `run opencode`)
+  # Chạy bằng UID/GID host để file OpenCode sửa trong dự án không thuộc root.
+  # HOME là tmpfs ghi được; chỉ 4 thư mục OpenCode của host được mount vào đúng chỗ XDG mặc định.
+  opencode:
+    image: ghcr.io/anomalyco/opencode:${OPENCODE_IMAGE_TAG:-2.4.4}
+    container_name: opencode-sandbox
+    profiles: ["cli"]
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    working_dir: /workspace
+    stdin_open: true
+    tty: true
+    depends_on:
+      hindsight-api:
+        condition: service_healthy
+      graphify-mcp:
+        condition: service_healthy
+    environment:
+      HOME: /home/opencode
+      OPENCODE_API_KEY: ${OPENCODE_API_KEY:-}
+      GOOGLE_GENERATIVE_AI_API_KEY: ${GEMINI_API_KEY:-}
+    tmpfs:
+      - /home/opencode:uid=${HOST_UID:-1000},gid=${HOST_GID:-1000},mode=0755
+    volumes:
+      - ${WORKSPACE_DIR}:/workspace
+      - ${HOME}/.config/opencode:/home/opencode/.config/opencode
+      - ${HOME}/.local/share/opencode:/home/opencode/.local/share/opencode
+      - ${HOME}/.local/state/opencode:/home/opencode/.local/state/opencode
+      - ${HOME}/.cache/opencode:/home/opencode/.cache/opencode
+    networks:
+      - ai-net
+
+volumes:
+  hindsight_pgdata:
+
+networks:
+  ai-net:
+    driver: bridge

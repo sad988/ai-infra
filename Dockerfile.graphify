@@ -1,0 +1,32 @@
+# Graphify MCP server dùng chung cho nhiều dự án (Streamable HTTP, endpoint /mcp).
+# Không truyền graph mặc định -> server chạy chế độ đa dự án: mỗi tool nhận `project_path`
+# (đường dẫn tuyệt đối trong container, ví dụ /workspace/TCI_PE) và đọc <project_path>/graphify-out/graph.json.
+FROM python:3.12-slim
+
+# Cùng phiên bản với graphify trên host để graph.json tương thích hai chiều.
+ARG GRAPHIFY_VERSION=0.9.127
+
+# HOME ghi được cho mọi UID: compose chạy container bằng UID/GID của host (không có trong /etc/passwd).
+ENV PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    HOME=/tmp/graphify-home
+
+# Extra sql: tree-sitter-sql để đồ thị có các file .sql (Flyway migration...); thiếu thì .sql bị bỏ qua.
+# Extra openai: client OpenAI-compatible cho bước `graphify label` (đặt tên cụm) qua provider opencode-go.
+# ~/.graphify/providers.json là symlink tới file compose mount read-only (graphify-providers.json, không chứa key).
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git \
+ && rm -rf /var/lib/apt/lists/* \
+ && pip install "graphifyy[mcp,pdf,office,sql,openai]==${GRAPHIFY_VERSION}" \
+ && mkdir -p "$HOME/.graphify" /srv/graphify /etc/graphify \
+ && chmod 1777 "$HOME" "$HOME/.graphify" \
+ && ln -s /etc/graphify/providers.json "$HOME/.graphify/providers.json"
+
+# Thư mục rỗng, không có graphify-out/ -> không có graph mặc định.
+WORKDIR /srv/graphify
+
+EXPOSE 8889
+
+# Bind 0.0.0.0 để container khác trong mạng ai-net truy cập được; cổng trên host chỉ publish ở 127.0.0.1 (xem compose).
+CMD ["graphify-mcp", "--transport", "http", "--host", "0.0.0.0", "--port", "8889", "--path", "/mcp"]
