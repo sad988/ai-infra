@@ -22,9 +22,9 @@ services:
       retries: 5
 
   # 2. Hindsight: trí nhớ dài hạn (API :8888 + Control Plane UI :9999)
-  # Bản slim không bundle model local nên KHÔNG tải gì từ Hugging Face:
+  # Bản slim không bundle model local; các phần cần model:
   #   - LLM       -> SubQ (API chuẩn OpenAI, https://api.subq.ai/v1)
-  #   - Embedding -> Google Gemini (SubQ không có API embeddings)
+  #   - Embedding -> service embedding bên dưới (chạy trên máy, không giới hạn lượt gọi)
   #   - Reranker  -> rrf (thuần thuật toán, không cần model)
   hindsight-api:
     image: ghcr.io/vectorize-io/hindsight:latest-slim
@@ -32,6 +32,8 @@ services:
     restart: unless-stopped
     depends_on:
       hindsight-db:
+        condition: service_healthy
+      embedding:
         condition: service_healthy
     ports:
       - "127.0.0.1:8888:8888"
@@ -50,10 +52,16 @@ services:
       HINDSIGHT_API_LLM_REASONING_EFFORT: low
       # Tier Start của SubQ cho 10 request đồng thời.
       HINDSIGHT_API_LLM_MAX_CONCURRENT: "8"
-      HINDSIGHT_API_EMBEDDINGS_PROVIDER: google
-      HINDSIGHT_API_EMBEDDINGS_GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      HINDSIGHT_API_EMBEDDINGS_GEMINI_MODEL: ${HINDSIGHT_EMBEDDINGS_MODEL}
-      HINDSIGHT_API_EMBEDDINGS_GEMINI_OUTPUT_DIMENSIONALITY: "1536"
+      HINDSIGHT_API_EMBEDDINGS_PROVIDER: openai
+      HINDSIGHT_API_EMBEDDINGS_OPENAI_BASE_URL: http://embedding:11434/v1
+      # Ollama không kiểm tra key, nhưng Hindsight bắt buộc phải có giá trị.
+      HINDSIGHT_API_EMBEDDINGS_OPENAI_API_KEY: ollama
+      HINDSIGHT_API_EMBEDDINGS_OPENAI_MODEL: ${HINDSIGHT_EMBEDDINGS_MODEL}
+      # Lô nhỏ để câu recall chen được vào giữa khi đang lưu nhiều ký ức (CPU khoảng 8 ký ức/giây).
+      HINDSIGHT_API_EMBEDDINGS_OPENAI_BATCH_SIZE: "16"
+      HINDSIGHT_API_EMBEDDINGS_MAX_CONCURRENT_REQUESTS: "4"
+      # Qwen3-Embedding cần câu chỉ dẫn ở phía truy vấn, không cần ở phía ký ức.
+      HINDSIGHT_API_EMBEDDINGS_QUERY_PREFIX: "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:"
       HINDSIGHT_API_RERANKER_PROVIDER: rrf
       # Knowledge banks mặc định dùng embedder local (EmbeddingGemma) -> tắt vì chỉ dùng memory banks.
       HINDSIGHT_API_ENABLE_KB: "false"
@@ -68,6 +76,43 @@ services:
       timeout: 6s
       retries: 12
       start_period: 40s
+
+  # Embedding chạy trên máy bằng Ollama (CPU), chỉ mở trong mạng ai-net.
+  # Lần đầu tự tải model về volume embedding_models; các lần sau chạy được không cần Internet.
+  # ĐỔI MODEL phải tạo lại toàn bộ vector: xem docs/KE_HOACH_EMBEDDING.md.
+  embedding:
+    image: ollama/ollama:0.40.25
+    container_name: embedding-server
+    restart: unless-stopped
+    init: true
+    environment:
+      EMBEDDING_MODEL: ${HINDSIGHT_EMBEDDINGS_MODEL}
+      # Giữ model trong RAM để câu truy vấn đầu không phải chờ nạp.
+      OLLAMA_KEEP_ALIVE: "-1"
+      # Ký ức dài nhất khoảng 300 token. Cắt truy vấn quá dài để CPU trả lời trước khi ADE hết giờ chờ (6 giây).
+      OLLAMA_CONTEXT_LENGTH: "768"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        ollama serve & pid=$$!
+        trap 'kill -TERM $$pid' TERM INT
+        until ollama list >/dev/null 2>&1; do sleep 1; done
+        ollama show "$$EMBEDDING_MODEL" >/dev/null 2>&1 || ollama pull "$$EMBEDDING_MODEL"
+        wait $$pid
+    cpus: 8
+    mem_limit: 4g
+    volumes:
+      - embedding_models:/root/.ollama
+    networks:
+      - ai-net
+    healthcheck:
+      # Chỉ healthy khi model đã tải xong.
+      test: ["CMD-SHELL", "ollama show \"$$EMBEDDING_MODEL\" >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 60
+      start_period: 30s
 
   # 3. Graphify MCP server dùng chung cho mọi dự án (build từ Dockerfile.graphify)
   # Chạy bằng UID/GID host nên graphify-out/ tạo ra thuộc về user, không phải root.
@@ -131,6 +176,7 @@ services:
 
 volumes:
   hindsight_pgdata:
+  embedding_models:
 
 networks:
   ai-net:
