@@ -126,7 +126,7 @@ dc exec -T -w "$CONTAINER_PROJECT_DIR" graphify-mcp graphify update .
 GRAPHIFY_LABEL="$(env_get GRAPHIFY_LABEL)"
 if [ "${GRAPHIFY_LABEL:-on}" = "on" ]; then
     LABEL_MODEL="$(env_get GRAPHIFY_LABEL_MODEL)"
-    LABEL_MODEL="${LABEL_MODEL:-$(env_get HINDSIGHT_LLM_MODEL)}"
+    LABEL_MODEL="${LABEL_MODEL:-gemini-3.8-flash}"
     echo "🏷️  Đang đặt tên cụm bằng LLM (gemini/${LABEL_MODEL})..."
     LABEL_LOG="$(mktemp)"
     # Model reasoning tiêu token đầu ra cho phần suy luận; trần mặc định của graphify (~800 token/lô)

@@ -23,8 +23,8 @@ services:
 
   # 2. Hindsight: trí nhớ dài hạn (API :8888 + Control Plane UI :9999)
   # Bản slim không bundle model local nên KHÔNG tải gì từ Hugging Face:
-  #   - LLM       -> OpenCode Go (provider opencode-go)
-  #   - Embedding -> OpenCode Go (API embeddings chuẩn OpenAI)
+  #   - LLM       -> SubQ (API chuẩn OpenAI, https://api.subq.ai/v1)
+  #   - Embedding -> Google Gemini (SubQ không có API embeddings)
   #   - Reranker  -> rrf (thuần thuật toán, không cần model)
   hindsight-api:
     image: ghcr.io/vectorize-io/hindsight:latest-slim
@@ -41,8 +41,15 @@ services:
       # ID cố định để task dở dang được nhận lại sau khi container khởi động lại.
       HINDSIGHT_API_WORKER_ID: hindsight-local
       HINDSIGHT_API_LLM_PROVIDER: ${HINDSIGHT_LLM_PROVIDER}
-      HINDSIGHT_API_LLM_API_KEY: ${GEMINI_API_KEY:-}
+      HINDSIGHT_API_LLM_BASE_URL: ${HINDSIGHT_LLM_BASE_URL}
+      HINDSIGHT_API_LLM_API_KEY: ${SUBQ_API_KEY:-}
       HINDSIGHT_API_LLM_MODEL: ${HINDSIGHT_LLM_MODEL}
+      # SubQ chỉ nhận temperature=1 (giá trị khác trả 400) -> không gửi tham số này.
+      HINDSIGHT_API_LLM_TEMPERATURE: "none"
+      # SubQ luôn suy luận trước khi trả lời; "low" là mức thấp nhất.
+      HINDSIGHT_API_LLM_REASONING_EFFORT: low
+      # Tier Start của SubQ cho 10 request đồng thời.
+      HINDSIGHT_API_LLM_MAX_CONCURRENT: "8"
       HINDSIGHT_API_EMBEDDINGS_PROVIDER: google
       HINDSIGHT_API_EMBEDDINGS_GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       HINDSIGHT_API_EMBEDDINGS_GEMINI_MODEL: ${HINDSIGHT_EMBEDDINGS_MODEL}
