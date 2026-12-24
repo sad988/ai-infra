@@ -135,16 +135,13 @@ if [ "${cmd_args[0]:-}" = "flock" ]; then
     fi
 fi
 # Lệnh 'sh -c ...' của container_restore_lock / container_restore_unlock:
-#   acquire: sh -c "flock -w N LOCK sh -c 'echo GR_LOCKED; exec sleep DUR'"
+#   acquire: sh -c "flock -w N LOCK sh -c 'echo GR_LOCKED; exec cat >/dev/null'"
 #     -> tôn trọng khoá ảo flock-held (client-dies, test thủ công) rồi chạy
-#        flock THẬT trên $GRAPH_MOCK_STATE_DIR/container.lock — tiến trình
-#        'sleep DUR' giữ khoá thật, nên tiến trình flock -w mồ côi do TEST
-#        tạo cũng phải xếp hàng đúng nghĩa. DUR được kẹp bởi
-#        GRAPH_MOCK_HOLD_MAX (mặc định 25s) để holder mồ côi không giữ khoá
-#        hàng giờ; giá trị sleep THẬT ghi vào hold-active để release pkill
-#        đúng tiến trình.
-#   release: sh -c "pkill -f 'sleep DUR'" -> pkill THẬT tiến trình sleep của
-#        holder (tra hold-active để biết dur đã kẹp), dọn file trạng thái.
+#        flock THẬT trên $GRAPH_MOCK_STATE_DIR/container.lock, giữ tới khi
+#        stdin đóng — tiến trình flock -w mồ côi do TEST tạo cũng phải xếp
+#        hàng đúng nghĩa. File hold-active tồn tại đúng trong lúc giữ.
+#   Image thật không có pkill/ps và AppArmor chặn tín hiệu trong container, nên
+#   mọi lệnh pkill/kill ở đây đều thất bại để test bắt được nếu ai dùng lại.
 if [ "${cmd_args[0]:-}" = "sh" ]; then
     joined="$(printf '%s ' "${cmd_args[@]}")"
     case "$joined" in
@@ -155,26 +152,17 @@ if [ "${cmd_args[0]:-}" = "sh" ]; then
             # '-w N' và 'sleep N' nằm TRONG chuỗi -c (một đối số).
             hold_wait="$(printf '%s' "$joined" | grep -oE '\-w [0-9]+' | grep -oE '[0-9]+' | head -n1)"
             [[ "$hold_wait" =~ ^[0-9]+$ ]] || hold_wait=0
-            hold_dur="$(printf '%s' "$joined" | grep -oE 'sleep [0-9]+' | grep -oE '[0-9]+' | head -n1)"
-            [ -n "$hold_dur" ] || hold_dur=3600
             state="${GRAPH_MOCK_STATE_DIR:-/nonexistent}"
             hold_deadline=$(( $(date +%s) + hold_wait ))
             while [ -f "$state/flock-held" ]; do
                 [ "$(date +%s)" -ge "$hold_deadline" ] && exit 1
                 sleep 0.2
             done
-            hmax="${GRAPH_MOCK_HOLD_MAX:-25}"
-            [ "$hold_dur" -gt "$hmax" ] && hold_dur="$hmax"
             exec flock -w "$hold_wait" "$state/container.lock" \
-                sh -c "echo $hold_dur > '$state/hold-active'; echo GR_LOCKED; exec sleep $hold_dur"
+                sh -c ": > '$state/hold-active'; echo GR_LOCKED; cat >/dev/null; rm -f '$state/hold-active'"
             ;;
-        *pkill*'sleep'*)
-            rel_dur="$(cat "${GRAPH_MOCK_STATE_DIR:-/nonexistent}/hold-active" 2>/dev/null)"
-            [ -n "$rel_dur" ] || rel_dur="$(printf '%s' "$joined" | grep -oE 'sleep [0-9]+' | grep -oE '[0-9]+' | head -n1)"
-            [ -n "$rel_dur" ] && pkill -f "^sleep $rel_dur\$" 2>/dev/null
-            rm -f "${GRAPH_MOCK_STATE_DIR:-/nonexistent}/hold-active"
-            exit 0
-            ;;
+        *pkill*) echo "sh: 1: pkill: not found" >&2; exit 127 ;;
+        *'kill '*) echo "sh: 1: kill: Permission denied" >&2; exit 1 ;;
     esac
 fi
 # Không phải lệnh graphify (timeout/true/...) -> thành công, không cần kịch bản.

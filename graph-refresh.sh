@@ -422,17 +422,61 @@ container_running() {
 # Lưu ý: `docker exec` KHÔNG có cờ -T (đó là của `docker compose exec`).
 # $1=rel_path (tương đối WORKSPACE_DIR), còn lại = đối số graphify (vd: update . [--force]).
 # Mã thoát CONTAINER_LOCK_BUSY_RC = hết giờ chờ khoá trong container.
+#
+# Trên máy bật AppArmor cho Docker, tiến trình trong container có thể KHÔNG gửi
+# được tín hiệu cho nhau (EACCES): khi đó `timeout` trong container hết giờ mà
+# vẫn chờ graphify chạy xong. Vì vậy host canh thêm (build_watchdog): tín hiệu từ
+# host cùng uid thì đi được. `tag` là số giây có phần lẻ duy nhất — `timeout`
+# hiểu bình thường, còn host dùng nó để nhận đúng tiến trình của lần dựng này.
+host_descendants() {
+    local c
+    for c in $(pgrep -P "$1" 2>/dev/null); do
+        printf '%s\n' "$c"
+        host_descendants "$c"
+    done
+}
+
+build_watchdog() { # tag — chạy nền; tự thoát khi lần dựng kết thúc
+    local tag="$1" t el seen=0
+    [ -z "${LOCK_FD:-}" ] || eval "exec $LOCK_FD>&-"
+    command -v pgrep >/dev/null 2>&1 || return 0
+    while :; do
+        sleep 1
+        t="$(pgrep -o -f "^timeout -k 15 ${tag//./\\.} " 2>/dev/null)"
+        if [ -z "$t" ]; then
+            [ "$seen" = 1 ] && return 0
+            kill -0 "$$" 2>/dev/null || return 0
+            continue
+        fi
+        seen=1
+        el="$(ps -o etimes= -p "$t" 2>/dev/null | tr -d ' ')"
+        [[ "$el" =~ ^[0-9]+$ ]] || continue
+        # +3s: nhường cho `timeout` trong container ở máy gửi được tín hiệu.
+        if [ "$el" -ge $(( GRAPH_BUILD_TIMEOUT + 3 )) ]; then
+            echo "graph-refresh: dựng quá ${GRAPH_BUILD_TIMEOUT}s, host dừng tiến trình trong container"
+            # shellcheck disable=SC2046
+            kill -KILL $(host_descendants "$t") "$t" 2>/dev/null
+        fi
+    done
+}
+
 run_in_container() {
-    local rel="$1"; shift
+    local rel="$1" tag wd rc=0; shift
+    tag="$GRAPH_BUILD_TIMEOUT.$(printf '%05d%07d' "$RANDOM" "$BASHPID")"
+    build_watchdog "$tag" &
+    wd=$!
     docker exec \
         -w "/workspace/$rel" \
         -e "GRAPHIFY_MAX_WORKERS=$GRAPH_MAX_WORKERS" \
         -e "GRAPHIFY_NO_BACKUP=1" \
         "$GRAPH_CONTAINER" \
         flock -w "$GRAPH_CONTAINER_LOCK_WAIT" -E "$CONTAINER_LOCK_BUSY_RC" "$CONTAINER_LOCK" \
-        timeout -k 15 "$GRAPH_BUILD_TIMEOUT" \
+        timeout -k 15 "$tag" \
         nice -n 19 ionice -c3 \
-        graphify "$@"
+        graphify "$@" || rc=$?
+    kill "$wd" 2>/dev/null
+    wait "$wd" 2>/dev/null
+    return "$rc"
 }
 
 # Quyết định chấp nhận đồ thị mới (hàm THUẦN, mô hình FP-1).
@@ -586,15 +630,18 @@ clear_build_state() {
 # GIỮ khoá container suốt lúc ghi — KHÔNG chỉ thăm dò: một 'docker exec
 # flock -w' mồ côi (host bị giết giữa lần dựng trước) có thể đang xếp hàng
 # chờ khoá; nếu chỉ thăm dò rồi nhả, nó có thể lấy khoá ngay sau đó và dựng
-# song song với khôi phục. Cơ chế: 'docker exec' nền chạy
-#   flock -w W LOCK sh -c 'echo GR_LOCKED; exec sleep DUR'
-# flock chỉ được giữ khi sleep còn sống; script poll stdout của docker exec
-# tới khi thấy GR_LOCKED. Nhả = pkill 'sleep DUR' trong container + kill
-# client. Khi đang giữ, mọi flock khác (kể cả mồ côi) phải xếp hàng; nhả
+# song song với khôi phục. Cơ chế: 'docker exec -i' nền chạy
+#   flock -w W LOCK sh -c 'echo GR_LOCKED; exec cat'
+# khoá được giữ chừng nào stdin của nó còn mở; script giữ đầu ghi (một fifo) và
+# poll stdout tới khi thấy GR_LOCKED. Nhả = đóng đầu ghi -> cat gặp EOF ->
+# flock nhả. KHÔNG dùng pkill/kill trong container: image không có pkill và
+# AppArmor có thể chặn tín hiệu. Script bị kill -9 thì fd tự đóng nên khoá cũng
+# tự nhả. Khi đang giữ, mọi flock khác (kể cả mồ côi) phải xếp hàng; nhả
 # xong, mồ côi nếu có sẽ dựng MỘT lần bình thường qua đánh giá — không ghi
 # đua với khôi phục.
-# Biến toàn cục: CONTAINER_HOLD_PID/DUR/OUT.
-CONTAINER_HOLD_PID="" CONTAINER_HOLD_DUR="" CONTAINER_HOLD_OUT=""
+# Biến toàn cục: CONTAINER_HOLD_PID/FD/OUT. Tiến trình nền tạo trong lúc giữ
+# khoá phải tự đóng CONTAINER_HOLD_FD, nếu không khoá không nhả được.
+CONTAINER_HOLD_PID="" CONTAINER_HOLD_FD="" CONTAINER_HOLD_OUT=""
 
 container_restore_lock() {
     local cr
@@ -604,22 +651,29 @@ container_restore_lock() {
         1) return 1 ;;
         *) return 2 ;;
     esac
-    local dur out deadline
-    # DUR đủ dài cho mọi thao tác ghi (giây); duy nhất theo PID+RANDOM để
-    # pkill 'sleep DUR' không trúng tiến trình khác. Rò rỉ tối đa ~1-2h.
-    dur=$(( 3600 + RANDOM % 500 ))
+    local out fifo deadline
     out="$(mktemp)"
+    fifo="$out.in"
+    mkfifo -m 600 "$fifo" || { rm -f "$out"; return 2; }
     CONTAINER_HOLD_OUT="$out"
     # Chạy nền qua subshell đã đóng fd khoá host trước khi exec docker: nếu
     # script bị kill -9, tiến trình docker exec mồ côi KHÔNG được giữ flock
-    # host qua fd kế thừa (nếu không mọi lần chạy sau sẽ bị chặn tới khi
-    # holder tự thoát — hàng giờ).
+    # host qua fd kế thừa.
     ( [ -z "${LOCK_FD:-}" ] || eval "exec $LOCK_FD>&-"
-      exec docker exec "$GRAPH_CONTAINER" sh -c \
-        "flock -w $GRAPH_CONTAINER_LOCK_WAIT '$CONTAINER_LOCK' sh -c 'echo GR_LOCKED; exec sleep $dur'" \
-    ) >"$out" 2>/dev/null &
+      exec docker exec -i "$GRAPH_CONTAINER" sh -c \
+        "flock -w $GRAPH_CONTAINER_LOCK_WAIT '$CONTAINER_LOCK' sh -c 'echo GR_LOCKED; exec cat >/dev/null'" \
+    ) <"$fifo" >"$out" 2>/dev/null &
     CONTAINER_HOLD_PID=$!
-    CONTAINER_HOLD_DUR="$dur"
+    # Mở đọc-ghi để không chờ đầu đọc; sau đó xoá tên fifo, fd vẫn dùng được.
+    exec {CONTAINER_HOLD_FD}<>"$fifo"
+    # Chờ đầu đọc của docker mở xong rồi mới xoá tên file.
+    local i
+    for i in $(seq 1 50); do
+        [ "$(readlink "/proc/$CONTAINER_HOLD_PID/fd/0" 2>/dev/null)" = "$fifo" ] && break
+        kill -0 "$CONTAINER_HOLD_PID" 2>/dev/null || break
+        sleep 0.05
+    done
+    rm -f "$fifo"
     deadline=$(( $(date +%s) + GRAPH_CONTAINER_LOCK_WAIT + 30 ))
     while :; do
         if grep -q GR_LOCKED "$out" 2>/dev/null; then
@@ -638,20 +692,21 @@ container_restore_lock() {
 }
 
 container_restore_unlock() {
-    if [ -n "$CONTAINER_HOLD_DUR" ]; then
-        docker exec "$GRAPH_CONTAINER" \
-            sh -c "pkill -f '^sleep $CONTAINER_HOLD_DUR\$'" >/dev/null 2>&1 || true
-        # Chờ holder tự thoát (pkill -> sleep chết -> docker exec kết thúc)
-        # trước khi kill client: giết client sớm có thể để tiến trình giữ
-        # khoá trong container sống sót thêm một nhịp.
+    if [ -n "$CONTAINER_HOLD_FD" ]; then
+        exec {CONTAINER_HOLD_FD}>&-
+        CONTAINER_HOLD_FD=""
+    fi
+    if [ -n "$CONTAINER_HOLD_PID" ]; then
+        # Chờ holder tự thoát (EOF -> cat xong -> flock nhả -> docker exec kết
+        # thúc) trước khi kill client.
         local i
-        for i in $(seq 1 15); do
+        for i in $(seq 1 25); do
             kill -0 "$CONTAINER_HOLD_PID" 2>/dev/null || break
             sleep 0.2
         done
         kill "$CONTAINER_HOLD_PID" 2>/dev/null || true
         wait "$CONTAINER_HOLD_PID" 2>/dev/null || true
-        CONTAINER_HOLD_PID=""; CONTAINER_HOLD_DUR=""
+        CONTAINER_HOLD_PID=""
     fi
     [ -n "$CONTAINER_HOLD_OUT" ] && { rm -f "$CONTAINER_HOLD_OUT"; CONTAINER_HOLD_OUT=""; }
     return 0

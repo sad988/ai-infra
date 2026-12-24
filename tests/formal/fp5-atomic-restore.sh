@@ -62,7 +62,7 @@ done
 # FP-5b — MÔ HÌNH KHOÁ khi khôi phục:
 #   container_restore_lock GIỮ khoá dựng trong container suốt lúc ghi —
 #   'docker exec' nền chạy 'flock -w W LOCK sh -c "echo GR_LOCKED; exec
-#   sleep DUR"', script poll GR_LOCKED, nhả bằng pkill 'sleep DUR'. Mock
+#   cat"', script poll GR_LOCKED, nhả bằng cách đóng stdin. Mock
 #   docker chạy flock THẬT trên $GRAPH_MOCK_STATE_DIR/container.lock nên các
 #   kiểm chứng dưới dùng tiến trình flock -w MỒ CÔI thật, không phải file
 #   giả:
@@ -100,6 +100,8 @@ lk "container chạy + rảnh" 0
 [ -f "$GRAPH_MOCK_STATE_DIR/hold-active" ] \
     || { echo "FP-5b FAIL: acquire thành công nhưng không có holder" >&2; fail_lock=$((fail_lock+1)); }
 container_restore_unlock
+flock -n "$LOCKF" true \
+    || { echo "FP-5b FAIL: đã nhả nhưng khoá container vẫn bị giữ" >&2; fail_lock=$((fail_lock+1)); }
 # container bận: một flock -w KHÁC đang giữ đúng file khoá (flock thật)
 ( exec {fd}>"$LOCKF"; flock "$fd"; sleep 5 ) & BPID=$!
 sleep 0.3
@@ -125,7 +127,8 @@ container_restore_lock || { echo "FP-5b FAIL: không acquire được để test
 rm -f "$T/orphan.got"
 # 'docker exec flock -w' mồ côi của một build trước: đang chờ khoá container
 # (flock -w 20 trên ĐÚNG file khoá mock), khi được khoá sẽ 'ghi graph'.
-( flock -w 20 "$LOCKF" sh -c 'echo got > "$1"' _ "$T/orphan.got" ) &
+( exec {CONTAINER_HOLD_FD}>&-   # mồ côi thật không thừa kế fd giữ khoá
+  flock -w 20 "$LOCKF" sh -c 'echo got > "$1"' _ "$T/orphan.got" ) &
 OPID=$!
 sleep 1.5
 [ ! -f "$T/orphan.got" ] \

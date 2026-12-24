@@ -39,7 +39,7 @@
     {
       "id": "FP-5",
       "name": "at-most-one-writer",
-      "theorem": "Mọi ghi graphify-out đều đi qua khoá host toàn cục (một graph-refresh tại một thời điểm) cộng khoá dựng trong container được GIỮ suốt lúc khôi phục — 'docker exec' nền 'flock -w W LOCK sh -c \"echo GR_LOCKED; exec sleep DUR\"', nhả bằng pkill — nên tiến trình flock -w mồ côi cũng phải xếp hàng và không thể ghi đua với khôi phục; container chạy->giữ được khoá, bận->2 (chờ có hạn rồi giữ trạng thái), dừng->1 (khoá host đủ), docker lỗi->2; replace_graphify_out nguyên tử từng file, src không tồn tại -> lỗi chứ không xoá; timer systemd chỉ có một service oneshot.",
+      "theorem": "Mọi ghi graphify-out đều đi qua khoá host toàn cục (một graph-refresh tại một thời điểm) cộng khoá dựng trong container được GIỮ suốt lúc khôi phục — 'docker exec' nền 'flock -w W LOCK sh -c \"echo GR_LOCKED; exec cat\"', nhả bằng cách đóng stdin — nên tiến trình flock -w mồ côi cũng phải xếp hàng và không thể ghi đua với khôi phục; container chạy->giữ được khoá, bận->2 (chờ có hạn rồi giữ trạng thái), dừng->1 (khoá host đủ), docker lỗi->2; replace_graphify_out nguyên tử từng file, src không tồn tại -> lỗi chứ không xoá; timer systemd chỉ có một service oneshot.",
       "symbol": "acquire_lock, container_restore_lock, replace_graphify_out, restore_from_pending, cmd_timer",
       "test": "tests/formal/fp5-atomic-restore.sh",
       "systemEvidence": ["tests/test-05-runtime.sh", "tests/test-09-restore.sh"]
