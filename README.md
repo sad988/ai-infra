@@ -119,3 +119,12 @@ Hai giới hạn đã biết (chấp nhận được):
 
 State của script nằm ở `${XDG_STATE_HOME:-~/.local/state}/graph-refresh/`,
 không nằm trong `graphify-out/` để không bị chính đồ thị quét nhầm.
+
+## MEM-3 — memory-migrate: đưa ký ức bank `memory` về đúng bank dự án
+
+`memory-migrate.mjs` phân loại document và các lượt `retain` lỗi trong bank
+`memory` về `tci-clm`/`tci-pe`/`ade`. Mặc định **chạy thử** (chỉ GET, ghi
+`plan-*.json` + `report-*.md` vào `.artifacts/mem3/`); `--apply --plan <file>`
+ghi sau khi sao lưu DB, `rollback --migration <id>` hoàn tác một đợt. Mục không
+chắc chắn ở lại `memory` chờ `--decisions`. Hướng dẫn đầy đủ:
+[docs/MEM3_CHUYEN_KY_UC.md](docs/MEM3_CHUYEN_KY_UC.md).
