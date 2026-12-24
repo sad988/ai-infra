@@ -34,15 +34,12 @@ assert_grep "Nice=10" "$GRAPH_REFRESH_UNIT_DIR/graphify-refresh.service" "servic
 assert_grep "IOSchedulingClass=idle" "$GRAPH_REFRESH_UNIT_DIR/graphify-refresh.service" "service IOSchedulingClass"
 TSEC="$(sed -n 's/^TimeoutStartSec=\([0-9]*\).*/\1/p' "$GRAPH_REFRESH_UNIT_DIR/graphify-refresh.service")"
 assert_eq "$TSEC" "$EXP_TSEC" "TimeoutStartSec=$TSEC khớp worst-case 1 dự án (mong $EXP_TSEC)"
-assert_grep "OnBootSec=" "$GRAPH_REFRESH_UNIT_DIR/graphify-refresh.timer" "timer có OnBootSec"
-assert_grep "OnActiveSec=" "$GRAPH_REFRESH_UNIT_DIR/graphify-refresh.timer" "timer có OnActiveSec"
-assert_grep "OnUnitInactiveSec=15min" "$GRAPH_REFRESH_UNIT_DIR/graphify-refresh.timer" \
-    "timer lặp lại 15 phút sau khi service xong"
-assert_nogrep "Persistent=" "$GRAPH_REFRESH_UNIT_DIR/graphify-refresh.timer" \
-    "timer không Persistent (vô tác dụng khi không có OnCalendar)"
-assert_nogrep "OnCalendar=" "$GRAPH_REFRESH_UNIT_DIR/graphify-refresh.timer" "timer không OnCalendar"
+assert_grep "^OnCalendar=\*-\*-\* 03:00:00$" "$GRAPH_REFRESH_UNIT_DIR/graphify-refresh.timer" "timer chạy 3 giờ sáng"
+assert_grep "^Persistent=true" "$GRAPH_REFRESH_UNIT_DIR/graphify-refresh.timer" "timer chạy bù khi máy tắt lúc 3 giờ"
+assert_nogrep "OnBootSec=|OnActiveSec=|OnUnitInactiveSec=" "$GRAPH_REFRESH_UNIT_DIR/graphify-refresh.timer" \
+    "timer không còn lịch lặp trong ngày"
 assert_grep "Sẽ làm" "$T/timer.out" "install in rõ các việc sẽ làm"
-assert_grep "chạy.*NGAY sau enable" "$T/timer.out" "cảnh báo OnBootSec đã qua -> chạy ngay"
+assert_grep "3 giờ sáng" "$T/timer.out" "install in lịch chạy"
 assert_grep "chạy lại 'timer install'" "$T/timer.out" "nhắc chạy lại install khi đổi cấu hình"
 assert_nogrep "Linger chưa bật" "$T/timer.err" "linger=yes -> không cảnh báo"
 assert_grep "enable --now graphify-refresh.timer" "$GRAPH_MOCK_SYSTEMCTL_LOG" "systemctl enable --now"

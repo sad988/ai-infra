@@ -1430,8 +1430,8 @@ cmd_restore() {
 # GRAPH_REFRESH_UNIT_DIR, dùng cho test), sinh từ systemd/*.in trong repo:
 #   - graphify-refresh.service: oneshot gọi 'update', TimeoutStartSec tính
 #     theo worst-case mỗi dự án (xem cmd_timer).
-#   - graphify-refresh.timer: OnBootSec + OnActiveSec + OnUnitInactiveSec=15min
-#     (danh thức lại 15 phút sau mỗi lần service chạy xong).
+#   - graphify-refresh.timer: 3 giờ sáng mỗi ngày (OnCalendar), máy tắt lúc đó
+#     thì chạy bù khi bật lại (Persistent).
 # Giá trị escape cho sed replacement + systemd unit (dấu %, &, |, \).
 unit_val() { printf '%s' "$1" | sed -e 's/[&|\\]/\\&/g' -e 's/%/%%/g'; }
 cmd_timer() {
@@ -1476,8 +1476,7 @@ cmd_timer() {
         info "  - TimeoutStartSec=${tsec}s ($nproj dự án × worst-case ${per}s + 900s biên)"
         info "    worst-case/dự án = 2×(chờ khoá ${GRAPH_CONTAINER_LOCK_WAIT}s + dựng ${GRAPH_BUILD_TIMEOUT}s + grace 15s)"
         info "    + chờ/giữ khoá container khi khôi phục ${GRAPH_CONTAINER_LOCK_WAIT}s + biên IO 120s"
-        info "  - Lưu ý: OnBootSec tính từ lúc boot — máy đã bật >10 phút thì"
-        info "    mốc này ĐÃ QUA -> service có thể chạy 'update' NGAY sau enable --now."
+        info "  - lịch: 3 giờ sáng mỗi ngày; máy tắt lúc đó thì chạy bù khi bật lại"
         info "  - TimeoutStartSec cố định lúc cài: chạy lại 'timer install' khi đổi"
         info "    GRAPH_BUILD_TIMEOUT/GRAPH_CONTAINER_LOCK_WAIT hoặc khi số dự án tăng nhiều."
         # Linger: không có thì timer user chỉ chạy khi có phiên đăng nhập.

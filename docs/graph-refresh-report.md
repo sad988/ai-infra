@@ -94,16 +94,11 @@ Unit systemd **user** sinh từ mẫu `systemd/*.in` trong repo (script tự xá
   + LOCK_WAIT (chờ/giữ khoá container khi khôi phục) + 120s biên IO] + 900s` — đủ cho
   cả lần dựng thứ hai với `--force` sau khi graphify từ chối ghi. Giá trị
   cố định lúc cài; `install` nhắc chạy lại khi đổi cấu hình/thêm dự án.
-- `graphify-refresh.timer`: `OnBootSec=10min`, `OnActiveSec=15min`,
-  `OnUnitInactiveSec=15min` (tỉnh lại 15 phút sau mỗi lần service chạy
-  xong), `WantedBy=timers.target`. Lưu ý đã in trong plan và ghi chú mẫu:
-  CHỈ `OnBootSec` tính từ mốc boot nên máy đã bật >10 phút thì
-  `enable --now` chạy `update` **ngay lập tức**; `OnActiveSec` tính từ
-  lúc kích hoạt nên luôn chờ đủ 15 phút. (`Persistent=` không dùng vì
-  không có `OnCalendar`.)
+- `graphify-refresh.timer`: `OnCalendar=*-*-* 03:00:00`, `Persistent=true`,
+  `WantedBy=timers.target` (từ 24/12/2026; trước đó lặp mỗi 15 phút).
 
 `install` in rõ "Sẽ làm:" (đường dẫn unit, các lệnh systemctl, công thức
-timeout, cảnh báo chạy-ngay, nhắc cài lại), kiểm chứng unit vừa sinh bằng
+timeout, lịch chạy, nhắc cài lại), kiểm chứng unit vừa sinh bằng
 `systemd-analyze --user verify` — **lỗi verify thì dừng, xoá unit, không
 enable**. `daemon-reload` + `enable --now`. Cảnh báo khi `loginctl` báo
 linger chưa bật (`loginctl enable-linger $USER`) vì timer user chỉ chạy

@@ -31,7 +31,7 @@ kỳ bằng systemd user timer, không cần hook trong từng repo công ty.
 ./graph-refresh.sh update [--project DIR] [--create] [--always] [--wait] [--accept-shrink]
 ./graph-refresh.sh status [--project DIR]     # exit != 0 khi có dự án cũ/lỗi
 ./graph-refresh.sh restore --project DIR [--wait]  # quay về bản graphify-out trước đó (prev)
-./graph-refresh.sh timer install|uninstall    # systemd user timer: 10 phút sau boot + lặp 15 phút sau mỗi lần chạy
+./graph-refresh.sh timer install|uninstall    # systemd user timer: 3 giờ sáng mỗi ngày
 ./graph-refresh.sh lock-path                  # đường dẫn khoá host toàn cục
 ```
 
@@ -61,11 +61,11 @@ kỳ bằng systemd user timer, không cần hook trong từng repo công ty.
   `timer install`** khi đổi `GRAPH_BUILD_TIMEOUT`/`GRAPH_CONTAINER_LOCK_WAIT`
   hoặc khi số dự án tăng nhiều. `Nice=10`/`IOSchedulingClass=idle` chỉ áp
   dụng cho tiến trình script trên host — graphify trong container đã có
-  `nice -n 19`/`ionice -c3` riêng. Timer chạy `OnBootSec=10min`,
-  `OnActiveSec=15min`, `OnUnitInactiveSec=15min` (tỉnh lại 15 phút sau mỗi
-  lần service chạy xong). **Lưu ý:** chỉ `OnBootSec` tính từ mốc boot —
-  máy đã bật >10 phút thì `enable --now` chạy `update` **ngay lập tức**;
-  `OnActiveSec` tính từ lúc kích hoạt nên luôn chờ 15 phút. `install` in rõ
+  `nice -n 19`/`ionice -c3` riêng. Timer chạy lúc **3 giờ sáng
+  mỗi ngày**; máy tắt lúc đó thì chạy bù khi bật lại. Trong ngày, đồ thị có
+  thể chậm hơn code tối đa một ngày; cần ngay thì chạy `update`. Repo nằm
+  ngoài `WORKSPACE_DIR` (như chính `ai-infra`) dựng bằng graphify trên host,
+  qua `~/.config/systemd/user/graphify-refresh.service.d/ai-infra.conf`. `install` in rõ
   các việc sẽ làm, cảnh báo khi `loginctl` báo linger chưa bật (timer user
   chỉ chạy khi còn phiên đăng nhập — bật bằng `loginctl enable-linger
   $USER`), và dừng không enable nếu `systemd-analyze verify` báo lỗi.

@@ -5,7 +5,7 @@ Ngày lập: 24/12/2026. Trạng thái: **đã duyệt; G0 đang theo dõi, G1 �
 | Giai đoạn | Tình trạng ngày 24/12/2026 |
 |---|---|
 | G0 | Đã bật. Agent chỉ còn `recall` và `get_bank`. Còn chờ đủ 48 giờ và một run ADE chạy trọn |
-| G1 | Đã xoá 14 bản tóm tắt run ADE và 31 tài liệu tiến độ; MEM-3 đã chuyển 8 tài liệu bền, giữ lại 130 mục; MEM-2, MEM-3 và `mem` đã merge vào `main`; timer cập nhật đồ thị đã bật, hook Graphify cũ của TCI_PE đã gỡ. **Chưa đạt ngưỡng:** 38 trên 100 ký ức ngẫu nhiên của TCI_PE và TCI_CLM vẫn là trạng thái tạm (mục tiêu 25%), vì phần còn lại nằm lẫn trong tài liệu có cả quyết định. Cần lọc theo từng ký ức trước G4 |
+| G1 | Đã xoá 14 bản tóm tắt run ADE và 31 tài liệu tiến độ; MEM-3 đã chuyển 8 tài liệu bền, giữ lại 130 mục; MEM-2, MEM-3 và `mem` đã merge vào `main`; timer cập nhật đồ thị chạy 3 giờ sáng mỗi ngày, hook Graphify cũ của TCI_PE đã gỡ. **Chưa đạt ngưỡng:** 38 trên 100 ký ức ngẫu nhiên của TCI_PE và TCI_CLM vẫn là trạng thái tạm (mục tiêu 25%), vì phần còn lại nằm lẫn trong tài liệu có cả quyết định. Cần lọc theo từng ký ức trước G4 |
 | G2 | Xong, đạt cả 4 điều kiện, kể cả thử trên Hindsight thật bằng bank tạm (đã xoá) |
 | G3–G5 | Chưa làm |
 
