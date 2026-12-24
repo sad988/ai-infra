@@ -128,3 +128,23 @@ không nằm trong `graphify-out/` để không bị chính đồ thị quét nh
 ghi sau khi sao lưu DB, `rollback --migration <id>` hoàn tác một đợt. Mục không
 chắc chắn ở lại `memory` chờ `--decisions`. Hướng dẫn đầy đủ:
 [docs/MEM3_CHUYEN_KY_UC.md](docs/MEM3_CHUYEN_KY_UC.md).
+
+## mem — Trí nhớ làm việc cho agent
+
+`mem/mem.py` giữ "đang làm gì, còn gì, vừa tìm ra gì" theo từng luồng việc, qua
+MCP stdio (4 tool: `resume`, `note`, `close`, `recall`) và CLI. Chỉ cần Python 3
+có sẵn; không service nền, không cổng, không gọi LLM. Dữ liệu ở
+`~/.local/state/mem/mem.db`, bảng dự án ở `~/.config/mem/projects.json` (mẫu:
+`mem/projects.example.json`).
+
+```bash
+mem/mem.py where                  # thư mục này thuộc dự án và luồng việc nào
+mem/mem.py resume                 # khối tóm tắt, tối đa 2 KB
+mem/mem.py promote                # mục chờ duyệt để chuyển lên Hindsight
+mem/mem.py promote --apply 3 5    # duyệt; agent không tự chạy được lệnh này
+mem/mem.py doctor                 # kiểm tra cấu hình, đồ thị, ghi lạc vào Hindsight
+python3 mem/test_mem.py           # bộ test
+```
+
+Điều kiện "đã merge" đọc `origin/*` có sẵn trên máy, không tự `git fetch`.
+Mô hình ba lớp: [docs/KE_HOACH_TRI_NHO_LAM_VIEC.md](docs/KE_HOACH_TRI_NHO_LAM_VIEC.md).
