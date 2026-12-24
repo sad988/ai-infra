@@ -1,0 +1,45 @@
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌, ◌<◌
+from native.Bool use leb, leb-eq-false_iff
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, refl, ap, ◌∙◌
+from std.Logic use ◌↔◌
+
+-- Mỗi phiên: (số lượt tool trong khoảng, cờ có ghi chú xác nhận trong khoảng).
+pub len : {A : Type 0} → List A → ℕ
+len [] = zero
+len (x ∷ xs) = suc (len xs)
+
+-- Mẫu số: phiên có từ 20 lượt tool.
+pub den : List (ℕ × Bool) → ℕ
+den [] = zero
+den ((t, f) ∷ ss) = cond (leb 20 t) (suc (den ss)) (den ss)
+
+-- Tử số: phiên có từ 20 lượt tool và cờ đúng.
+pub num : List (ℕ × Bool) → ℕ
+num [] = zero
+num ((t, f) ∷ ss) = cond (leb 20 t) (cond f (suc (num ss)) (num ss)) (num ss)
+
+num-le-den : (ss : List (ℕ × Bool)) → num ss ≤ den ss
+unfolding num den
+num-le-den [] = omega
+num-le-den ((t, f) ∷ ss) = grind (num-le-den ss)
+
+den-le-len : (ss : List (ℕ × Bool)) → den ss ≤ len ss
+unfolding den len
+den-le-len [] = omega
+den-le-len ((t, f) ∷ ss) = grind (den-le-len ss)
+
+leb20-false : (t : ℕ) → t < 20 → leb 20 t ≡ false
+leb20-false t h = (leb-eq-false_iff 20 t).1 h
+
+thin-num : (t : ℕ) (f : Bool) (ss : List (ℕ × Bool)) → t < 20 → num ((t, f) ∷ ss) ≡ num ss
+unfolding num
+thin-num t f ss h = ap (λ b. cond b (cond f (suc (num ss)) (num ss)) (num ss)) (leb20-false t h)
+
+thin-den : (t : ℕ) (f : Bool) (ss : List (ℕ × Bool)) → t < 20 → den ((t, f) ∷ ss) ≡ den ss
+unfolding den
+thin-den t f ss h = ap (λ b. cond b (suc (den ss)) (den ss)) (leb20-false t h)
+
+pub note-rate-threshold-and-bounds : ((ss : List (ℕ × Bool)) → (num ss ≤ den ss) × (den ss ≤ len ss)) × ((t : ℕ) (f : Bool) (ss : List (ℕ × Bool)) → t < 20 → (num ((t, f) ∷ ss) ≡ num ss) × (den ((t, f) ∷ ss) ≡ den ss))
+note-rate-threshold-and-bounds = (λ ss. (num-le-den ss, den-le-len ss), λ t f ss h. (thin-num t f ss h, thin-den t f ss h))

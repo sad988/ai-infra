@@ -1,0 +1,39 @@
+from std.Bool use Bool, true, false
+from std.Logic use ◌↔◌
+from std.Path use ◌≡◌, refl
+
+-- Mức đồ thị của một dự án có graph.json (mem doctor).
+pub data GraphLevel : Type 0 where
+  Error : GraphLevel
+  Drift : GraphLevel
+  Match : GraphLevel
+  Unknown : GraphLevel
+  Estimate : GraphLevel
+
+-- comparable: chạy và phân tích status được; listed: có dòng project; inWorkspace; bad: có dòng stale hoặc issue; drift: có dòng drift.
+pub graph_level : Bool → Bool → Bool → Bool → Bool → GraphLevel
+graph_level false listed inWs bad drift = Unknown
+graph_level true true inWs true drift = Error
+graph_level true true inWs false true = Drift
+graph_level true true inWs false false = Match
+graph_level true false false bad drift = Estimate
+graph_level true false true bad drift = Unknown
+
+pub graph-level-match-iff : (c l i b d : Bool) → (graph_level c l i b d ≡ Match) ↔ ((c ≡ true) × (l ≡ true) × (b ≡ false) × (d ≡ false))
+unfolding graph_level
+graph-level-match-iff c l i b d = grind_qf
+
+pub graph-level-error-iff : (c l i b d : Bool) → (graph_level c l i b d ≡ Error) ↔ ((c ≡ true) × (l ≡ true) × (b ≡ true))
+unfolding graph_level
+graph-level-error-iff c l i b d = grind_qf
+
+pub graph-level-estimate-iff : (c l i b d : Bool) → (graph_level c l i b d ≡ Estimate) ↔ ((c ≡ true) × (l ≡ false) × (i ≡ false))
+unfolding graph_level
+graph-level-estimate-iff c l i b d = grind_qf
+
+graph-level-unknown : (l i b d : Bool) → graph_level false l i b d ≡ Unknown
+unfolding graph_level
+graph-level-unknown l i b d = refl
+
+pub graph-level-never-masks-problems : ((c l i b d : Bool) → (graph_level c l i b d ≡ Match) ↔ ((c ≡ true) × (l ≡ true) × (b ≡ false) × (d ≡ false))) × ((c l i b d : Bool) → (graph_level c l i b d ≡ Error) ↔ ((c ≡ true) × (l ≡ true) × (b ≡ true))) × ((c l i b d : Bool) → (graph_level c l i b d ≡ Estimate) ↔ ((c ≡ true) × (l ≡ false) × (i ≡ false))) × ((l i b d : Bool) → graph_level false l i b d ≡ Unknown)
+graph-level-never-masks-problems = (graph-level-match-iff, graph-level-error-iff, graph-level-estimate-iff, graph-level-unknown)

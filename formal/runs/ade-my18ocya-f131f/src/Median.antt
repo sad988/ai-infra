@@ -1,0 +1,161 @@
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use leb, leb-eq-true_iff, leb-eq-false_iff
+from std.Bool use Bool, true, false, cond, true≢false, false≢true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, some, none
+from std.Path use ◌≡◌, refl, ap, ◌∙◌
+from std.Logic use ◌↔◌, ◌≢◌, inl, inr, ◌⊎◌
+
+-- Chèn x vào danh sách đã sắp tăng dần.
+ins : ℕ → List ℕ → List ℕ
+ins x [] = x ∷ []
+ins x (y ∷ ys) = cond (leb x y) (x ∷ y ∷ ys) (y ∷ ins x ys)
+
+-- Sắp tăng dần kiểu chèn; median2 dùng danh sách này.
+pub isort : List ℕ → List ℕ
+isort [] = []
+isort (x ∷ xs) = ins x (isort xs)
+
+pub lenL : List ℕ → ℕ
+lenL [] = zero
+lenL (x ∷ xs) = suc (lenL xs)
+
+-- Phần tử thứ i (từ 0); ngoài phạm vi thì 0.
+pub idx : List ℕ → ℕ → ℕ
+idx [] i = zero
+idx (x ∷ xs) zero = x
+idx (x ∷ xs) (suc i) = idx xs i
+
+-- allGe x l: mọi phần tử của l không nhỏ hơn x.
+allGe : ℕ → List ℕ → Bool
+allGe x [] = true
+allGe x (y ∷ ys) = cond (leb x y) (allGe x ys) false
+
+-- sorted l: l tăng dần (không giảm).
+pub sorted : List ℕ → Bool
+sorted [] = true
+sorted (x ∷ ys) = cond (allGe x ys) (sorted ys) false
+
+pub midv : ℕ → List ℕ → ℕ
+midv n s = idx s ((n - 1) / 2) + idx s (n / 2)
+
+-- median2: None khi rỗng; ngược lại hai lần trung vị của danh sách đã sắp.
+pub median2 : List ℕ → Option ℕ
+median2 [] = none
+median2 (x ∷ xs) = some (midv (lenL (x ∷ xs)) (isort (x ∷ xs)))
+
+-- Bổ đề về cond và Bool.
+cond-split : (b a : Bool) → cond b a false ≡ true → (b ≡ true) × (a ≡ true)
+cond-split true a p = (refl, p)
+cond-split false a p = absurd (false≢true p)
+
+cond-intro : (b a : Bool) → b ≡ true → a ≡ true → cond b a false ≡ true
+cond-intro true a h p = p
+cond-intro false a h p = absurd (false≢true h)
+
+bool-cases : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+bool-cases true = inl refl
+bool-cases false = inr refl
+
+leb-trans : (a b c : ℕ) → leb a b ≡ true → leb b c ≡ true → leb a c ≡ true
+leb-trans a b c h1 h2 = (leb-eq-true_iff a c).1 (omega ((leb-eq-true_iff a b).0 h1, (leb-eq-true_iff b c).0 h2))
+
+leb-flip : (x z : ℕ) → leb x z ≡ false → leb z x ≡ true
+leb-flip x z h = (leb-eq-true_iff z x).1 (omega ((leb-eq-false_iff x z).0 h))
+
+ins-true : (x z : ℕ) (zs : List ℕ) → leb x z ≡ true → ins x (z ∷ zs) ≡ x ∷ z ∷ zs
+unfolding ins
+ins-true x z zs h = ap (λ b. cond b (x ∷ z ∷ zs) (z ∷ ins x zs)) h
+
+ins-false : (x z : ℕ) (zs : List ℕ) → leb x z ≡ false → ins x (z ∷ zs) ≡ z ∷ ins x zs
+unfolding ins
+ins-false x z zs h = ap (λ b. cond b (x ∷ z ∷ zs) (z ∷ ins x zs)) h
+
+allGe-trans : (x y : ℕ) (l : List ℕ) → leb x y ≡ true → allGe y l ≡ true → allGe x l ≡ true
+unfolding allGe
+allGe-trans x y [] h p = refl
+allGe-trans x y (z ∷ zs) h p = cond-intro (leb x z) (allGe x zs) (leb-trans x y z h (cond-split (leb y z) (allGe y zs) p).0) (allGe-trans x y zs h (cond-split (leb y z) (allGe y zs) p).1)
+
+allGe-ins : (y x : ℕ) (l : List ℕ) → allGe y l ≡ true → leb y x ≡ true → allGe y (ins x l) ≡ true
+unfolding allGe ins
+allGe-ins y x [] p h = cond-intro (leb y x) true h refl
+allGe-ins y x (z ∷ zs) p h = elim (bool-cases (leb x z)) [ inl e ↦ ap (allGe y) (ins-true x z zs e) ∙ cond-intro (leb y x) (cond (leb y z) (allGe y zs) false) h (cond-intro (leb y z) (allGe y zs) (cond-split (leb y z) (allGe y zs) p).0 (cond-split (leb y z) (allGe y zs) p).1) | inr e ↦ ap (allGe y) (ins-false x z zs e) ∙ cond-intro (leb y z) (allGe y (ins x zs)) (cond-split (leb y z) (allGe y zs) p).0 (allGe-ins y x zs (cond-split (leb y z) (allGe y zs) p).1 h) ]
+
+ins-sorted : (x : ℕ) (l : List ℕ) → sorted l ≡ true → sorted (ins x l) ≡ true
+unfolding sorted ins allGe
+ins-sorted x [] p = refl
+ins-sorted x (z ∷ zs) p = elim (bool-cases (leb x z)) [ inl e ↦ ap sorted (ins-true x z zs e) ∙ cond-intro (allGe x (z ∷ zs)) (sorted (z ∷ zs)) (cond-intro (leb x z) (allGe x zs) e (allGe-trans x z zs e (cond-split (allGe z zs) (sorted zs) p).0)) p | inr e ↦ ap sorted (ins-false x z zs e) ∙ cond-intro (allGe z (ins x zs)) (sorted (ins x zs)) (allGe-ins z x zs (cond-split (allGe z zs) (sorted zs) p).0 (leb-flip x z e)) (ins-sorted x zs (cond-split (allGe z zs) (sorted zs) p).1) ]
+
+sorted-all : (xs : List ℕ) → sorted (isort xs) ≡ true
+unfolding sorted isort
+sorted-all [] = refl
+sorted-all (x ∷ xs) = ins-sorted x (isort xs) (sorted-all xs)
+
+isSomeN : Option ℕ → Bool
+isSomeN (some v) = true
+isSomeN none = false
+
+isNilB : List ℕ → Bool
+isNilB [] = true
+isNilB (x ∷ xs) = false
+
+some≢none : (v : ℕ) → some v ≢ none
+unfolding isSomeN
+some≢none v p = true≢false (ap isSomeN p)
+
+median-none-iff : (xs : List ℕ) → (median2 xs ≡ none) ↔ (xs ≡ [])
+unfolding median2 isNilB
+median-none-iff [] = (λ _. refl, λ _. refl)
+median-none-iff (x ∷ xs) = (λ p. absurd (some≢none _ p), λ p. absurd (false≢true (ap isNilB p)))
+
+
+lenL-ins : (x : ℕ) (l : List ℕ) → lenL (ins x l) ≡ suc (lenL l)
+unfolding lenL ins
+lenL-ins x [] = refl
+lenL-ins x (y ∷ ys) = elim (bool-cases (leb x y)) [ inl e ↦ ap lenL (ins-true x y ys e) | inr e ↦ ap lenL (ins-false x y ys e) ∙ ap suc (lenL-ins x ys) ]
+
+lenL-isort : (xs : List ℕ) → lenL (isort xs) ≡ lenL xs
+unfolding isort lenL
+lenL-isort [] = refl
+lenL-isort (x ∷ xs) = lenL-ins x (isort xs) ∙ ap suc (lenL-isort xs)
+
+lenL-pos : (x : ℕ) (ys : List ℕ) → 1 ≤ lenL (x ∷ ys)
+unfolding lenL
+lenL-pos x ys = omega
+
+leb-self : (a : ℕ) → leb a a ≡ true
+leb-self a = (leb-eq-true_iff a a).1 (omega)
+
+-- allGe x l và i < độ dài: phần tử thứ i không nhỏ hơn x.
+allGe-at : (x : ℕ) (l : List ℕ) (i : ℕ) → allGe x l ≡ true → i < lenL l → leb x (idx l i) ≡ true
+unfolding allGe idx lenL
+allGe-at x [] i p h = absurd omega
+allGe-at x (z ∷ zs) zero p h = (cond-split (leb x z) (allGe x zs) p).0
+allGe-at x (z ∷ zs) (suc i) p h = allGe-at x zs i (cond-split (leb x z) (allGe x zs) p).1 (omega h)
+
+-- Danh sách tăng dần: chỉ số nhỏ hơn cho giá trị không lớn hơn.
+sorted-idx-mono : (l : List ℕ) → sorted l ≡ true → (i j : ℕ) → i ≤ j → j < lenL l → leb (idx l i) (idx l j) ≡ true
+unfolding sorted idx lenL
+sorted-idx-mono [] p i j h1 h2 = absurd omega
+sorted-idx-mono (z ∷ zs) p zero zero h1 h2 = leb-self z
+sorted-idx-mono (z ∷ zs) p zero (suc j) h1 h2 = allGe-at z zs j (cond-split (allGe z zs) (sorted zs) p).0 (omega h2)
+sorted-idx-mono (z ∷ zs) p (suc i) zero h1 h2 = absurd omega
+sorted-idx-mono (z ∷ zs) p (suc i) (suc j) h1 h2 = sorted-idx-mono zs (cond-split (allGe z zs) (sorted zs) p).1 i j (omega h1) (omega h2)
+
+-- Hệ quả: với s tăng dần, độ dài n ≥ 1, median nằm giữa 2·s[0] và 2·s[n-1].
+bound-lo : (s : List ℕ) (n : ℕ) → sorted s ≡ true → lenL s ≡ n → 1 ≤ n → (leb (idx s zero) (idx s ((n - 1) / 2)) ≡ true) × (leb (idx s zero) (idx s (n / 2)) ≡ true)
+bound-lo s n p hl hn = (sorted-idx-mono s p zero ((n - 1) / 2) (omega) (omega (hl, hn)), sorted-idx-mono s p zero (n / 2) (omega) (omega (hl, hn)))
+
+bound-hi : (s : List ℕ) (n : ℕ) → sorted s ≡ true → lenL s ≡ n → 1 ≤ n → (leb (idx s ((n - 1) / 2)) (idx s (n - 1)) ≡ true) × (leb (idx s (n / 2)) (idx s (n - 1)) ≡ true)
+bound-hi s n p hl hn = (sorted-idx-mono s p ((n - 1) / 2) (n - 1) (omega) (omega (hl, hn)), sorted-idx-mono s p (n / 2) (n - 1) (omega) (omega (hl, hn)))
+
+bounds-gen : (s : List ℕ) (n : ℕ) → sorted s ≡ true → lenL s ≡ n → 1 ≤ n → (2 * idx s zero ≤ midv n s) × (midv n s ≤ 2 * idx s (n - 1))
+unfolding midv
+bounds-gen s n p hl hn = (omega ((leb-eq-true_iff (idx s zero) (idx s ((n - 1) / 2))).0 (bound-lo s n p hl hn).0, (leb-eq-true_iff (idx s zero) (idx s (n / 2))).0 (bound-lo s n p hl hn).1), omega ((leb-eq-true_iff (idx s ((n - 1) / 2)) (idx s (n - 1))).0 (bound-hi s n p hl hn).0, (leb-eq-true_iff (idx s (n / 2)) (idx s (n - 1))).0 (bound-hi s n p hl hn).1))
+
+median-value : (x : ℕ) (ys : List ℕ) → median2 (x ∷ ys) ≡ some (idx (isort (x ∷ ys)) ((lenL (x ∷ ys) - 1) / 2) + idx (isort (x ∷ ys)) (lenL (x ∷ ys) / 2))
+unfolding median2 midv
+median-value x ys = refl
+
+pub median-is-sorted-middle : ((xs : List ℕ) → (median2 xs ≡ none) ↔ (xs ≡ [])) × ((xs : List ℕ) → sorted (isort xs) ≡ true) × ((x : ℕ) (ys : List ℕ) → median2 (x ∷ ys) ≡ some (idx (isort (x ∷ ys)) ((lenL (x ∷ ys) - 1) / 2) + idx (isort (x ∷ ys)) (lenL (x ∷ ys) / 2))) × ((x : ℕ) (ys : List ℕ) → (2 * idx (isort (x ∷ ys)) zero ≤ midv (lenL (x ∷ ys)) (isort (x ∷ ys))) × (midv (lenL (x ∷ ys)) (isort (x ∷ ys)) ≤ 2 * idx (isort (x ∷ ys)) (lenL (x ∷ ys) - 1)))
+median-is-sorted-middle = (median-none-iff, sorted-all, median-value, λ x ys. bounds-gen (isort (x ∷ ys)) (lenL (x ∷ ys)) (sorted-all (x ∷ ys)) (lenL-isort (x ∷ ys)) (lenL-pos x ys))

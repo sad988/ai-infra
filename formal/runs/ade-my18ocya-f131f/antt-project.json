@@ -1,0 +1,11 @@
+{
+  "name": "model",
+  "mounts": {
+    "std": "/home/longnp/vendor/antt-lib",
+    "native": "/home/longnp/vendor/antt-lib/native"
+  },
+  "native-extensions": [
+    "nat"
+  ],
+  "axioms": []
+}
