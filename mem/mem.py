@@ -14,6 +14,7 @@ import http.client
 import json
 import os
 import re
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -1027,6 +1028,185 @@ def apply_promos(store, registry, projects, a):
     return 1 if bad or left else 0
 
 
+# --------------------------------------------------------------------------- #
+# Đồ thị: đọc `graph-refresh.sh status --porcelain` (REQ-13)
+# --------------------------------------------------------------------------- #
+GRAPH_TIMEOUT = 60
+# Số trường (kể cả loại) của từng dòng TSV mà `status --porcelain` in ra (xem graph-refresh.sh).
+GRAPH_FIELDS = {"workspace": 2, "project": 5, "drift": 6, "stale": 5, "issue": 3, "note": 3}
+GRAPH_REASON = {
+    "never-built": "chưa từng dựng", "no-success": "chưa có lần dựng thành công",
+    "no-fingerprint": "thiếu dấu vết commit", "restore-inflight": "restore trước bị giết giữa chừng",
+    "build-error": "lần dựng gần nhất lỗi",
+}
+GRAPH_NOTE = {
+    "ignore-changed": ".graphifyignore đã đổi so với lúc dựng", "restored": "đang là bản khôi phục (prev)",
+    "last-attempt-skipped": "lần dựng gần nhất bị bỏ qua", "last-attempt-busy": "khoá dựng đang bận",
+}
+
+
+def graph_refresh_script():
+    """MEM_GRAPH_REFRESH, hoặc graph-refresh.sh ở gốc repo chứa mem.py (theo đường dẫn thật)."""
+    return os.environ.get("MEM_GRAPH_REFRESH") or os.path.join(
+        os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "graph-refresh.sh")
+
+
+def _empty_graph(reason=""):
+    return {"ok": False, "reason": reason, "workspace": "", "projects": set(), "drift": [],
+            "stale": {}, "issues": {}, "notes": {}}
+
+
+def parse_graph_status(rc, text):
+    """Phân tích đầu ra porcelain. Trả dict; `ok` False kèm `reason` nếu không so được.
+
+    Khoá theo <abs> (đường dẫn dự án như script in ra); mem so khớp bằng realpath.
+    """
+    res = _empty_graph()
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    if not lines or not lines[0].startswith("workspace\t"):
+        res["reason"] = "thiếu dòng workspace đầu tiên"
+        return res
+    for i, line in enumerate(lines):
+        f = line.split("\t")
+        kind = f[0]
+        if GRAPH_FIELDS.get(kind) != len(f) or not all(f[1:]) or (kind == "workspace" and i > 0):
+            res["reason"] = "dòng lạ trong đầu ra status"
+            return res
+        if kind == "workspace":
+            res["workspace"] = f[1]
+        elif kind == "project":
+            if not f[4].isdigit():
+                res["reason"] = "dòng lạ trong đầu ra status"
+                return res
+            res["projects"].add(f[1])
+        elif kind == "drift":
+            res["drift"].append(tuple(f[1:]))
+        elif kind == "stale":
+            if not all(x.isdigit() for x in f[2:]):
+                res["reason"] = "dòng lạ trong đầu ra status"
+                return res
+            res["stale"].setdefault(f[1], []).append((int(f[3]), int(f[4])))
+        elif kind == "issue":
+            res["issues"].setdefault(f[1], []).append(f[2])
+        elif kind == "note":
+            res["notes"].setdefault(f[1], []).append(f[2])
+    bad_any = bool(res["stale"] or res["issues"])
+    if (rc == 1) != bad_any:
+        res["reason"] = "mã thoát không khớp các dòng stale/issue"
+        return res
+    res["ok"] = True
+    return res
+
+
+def _kill_group(p):
+    """Dừng cả nhóm tiến trình (bash và mọi con giữ ống stdout), rồi thu dọn."""
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except OSError:
+        pass
+    p.wait()
+    if p.stdout:
+        p.stdout.close()
+
+
+def graph_status(script=None):
+    """Chạy `status --porcelain` đúng một lần, không ném lỗi; mọi lỗi thành `ok` False."""
+    script = script or graph_refresh_script()
+    if not os.path.isfile(script):
+        return _empty_graph("script thiếu")
+    try:
+        # start_new_session: bash và các con của nó cùng một nhóm để có thể dừng hết khi quá hạn.
+        p = subprocess.Popen(["bash", script, "status", "--porcelain"], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        return _empty_graph("không chạy được script")
+    try:
+        out, _ = p.communicate(timeout=GRAPH_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        _kill_group(p)
+        return _empty_graph(f"quá {GRAPH_TIMEOUT} giây")
+    if p.returncode not in (0, 1):
+        return _empty_graph(f"script thoát {p.returncode}")
+    try:
+        text = out.decode("utf-8")
+    except UnicodeDecodeError:
+        return _empty_graph("dòng lạ trong đầu ra status")
+    return parse_graph_status(p.returncode, text)
+
+
+def graph_level(comparable, listed, inside, bad, drift):
+    """Mức đồ thị của một dự án (FP-3 trong formal/): Error, Drift, Match, Unknown, Estimate.
+
+    comparable: status chạy được và phân tích được; listed: có dòng project;
+    inside: nằm dưới workspace; bad: có dòng stale hoặc issue; drift: có dòng drift.
+    """
+    if not comparable:
+        return "Unknown"
+    if not listed:
+        return "Unknown" if inside else "Estimate"
+    if bad:
+        return "Error"
+    return "Drift" if drift else "Match"
+
+
+def commits_since(root, mtime):
+    """Số commit HEAD có ngày commit sau mtime (giờ dựng). Trả (n, None) hoặc (None, lý do)."""
+    since = datetime.datetime.fromtimestamp(mtime, datetime.timezone.utc).isoformat()
+    out = git(root, "rev-list", "--count", f"--since={since}", "HEAD")
+    if out is None or not out.isdigit():
+        return None, "git không đọc được lịch sử commit của repo"
+    return int(out), None
+
+
+def graph_findings(gs, name, root, mtime):
+    """Dòng đồ thị của một dự án có graph.json (mtime là giờ dựng): [(mức, nội dung)]."""
+    dung = f"dựng {age(mtime)}"
+    if not gs["ok"]:
+        return [("ổn", f"{name}: đồ thị {dung}")]
+    rroot = os.path.realpath(root)
+
+    def mine(key):
+        return os.path.realpath(key) == rroot
+
+    rel = os.path.relpath(rroot, os.path.realpath(gs["workspace"]))
+    inside = rel != os.pardir and not rel.startswith(os.pardir + os.sep) and not os.path.isabs(rel)
+    listed = any(mine(k) for k in gs["projects"])
+    stale = [x for k, v in gs["stale"].items() if mine(k) for x in v]
+    issues = [c for k, v in gs["issues"].items() if mine(k) for c in v]
+    drift = [d for d in gs["drift"] if mine(d[0])]
+    notes = [c for k, v in gs["notes"].items() if mine(k) for c in v]
+    level = graph_level(True, listed, inside, bool(stale or issues), bool(drift))
+    if level == "Unknown":
+        return [("tin", f"{name}: không so được commit của đồ thị: status không thấy dự án")]
+    if level == "Estimate":
+        n, why = commits_since(root, mtime)
+        head = f"{name}: nằm ngoài workspace, ước lượng theo giờ dựng ({dung})"
+        if why is not None:
+            return [("tin", f"{head}; không đo được: {why}")]
+        if n == 0:
+            return [("ổn", f"{head}: không có commit nào mới hơn đồ thị")]
+        return [("tin", f"{head}: khoảng {n} commit mới hơn đồ thị")]
+    out = []
+    if level == "Error":
+        parts = []
+        repos = ", ".join(d[1] for d in drift) or "không rõ repo"
+        for h, t in stale:
+            parts.append(f"lệch commit quá ngưỡng ở {repos}: {h} giờ, ngưỡng {t} giờ")
+        for c in issues:
+            parts.append(f"{GRAPH_REASON.get(c, c)} ({c})")
+        out.append(("LỖI", f"{name}: " + "; ".join(parts) + " — chạy graph-refresh.sh status"))
+    if drift:
+        items = ", ".join(f"{d[1]} ({d[4]})" for d in drift)
+        out.append(("tin", f"{name}: lệch commit ở {items}; dựng lại lúc 3 giờ sáng"))
+    for code in notes:
+        out.append(("tin", f"{name}: {GRAPH_NOTE.get(code, code)}"))
+    if level == "Match":
+        out.append(("ổn", f"{name}: đồ thị khớp commit, {dung}"))
+    return out
+
+
 def cmd_doctor(_):
     problems = []
 
@@ -1045,13 +1225,23 @@ def cmd_doctor(_):
             check(False, "", f"mục chuyển lên [{r['id']}] {r['topic']} lỗi: {r['error']}")
         n = store.one("SELECT COUNT(*) FROM promos WHERE state='waiting'")[0]
         print(f"  tin   {n} mục đang chờ merge hoặc chờ duyệt")
+    # Một lần chạy status cho mọi dự án; so commit theo đầu ra của graph-refresh.sh.
+    gs = graph_status() if any(p.get("graph") for p in projects) else None
+    if gs is not None and not gs["ok"]:
+        print(f"  tin   không so được commit của đồ thị: {gs['reason']}")
     for p in projects:
         check(os.path.isdir(p["root"]), f"{p['name']}: có thư mục", f"{p['name']}: mất thư mục {p['root']}")
         if p.get("graph"):
             g = os.path.join(p["graph"], "graphify-out", "graph.json")
             ok = os.path.exists(g)
-            check(ok, f"{p['name']}: đồ thị dựng {age(int(os.path.getmtime(g)))}" if ok else "",
-                  f"{p['name']}: không có đồ thị {g}")
+            if not ok:
+                check(False, "", f"{p['name']}: không có đồ thị {g}")
+            else:
+                for mark, msg in graph_findings(gs, p["name"], p["graph"], int(os.path.getmtime(g))):
+                    if mark == "LỖI":
+                        check(False, "", msg)
+                    else:
+                        print(("  ổn   " if mark == "ổn" else "  tin   ") + msg)
         for rule in ("AGENTS.md", "CLAUDE.md"):
             path = os.path.join(p["root"], rule)
             try:

@@ -3,10 +3,12 @@
 import http.server
 import importlib.util
 import io
+import itertools
 import json
 import multiprocessing
 import os
 import random
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -14,6 +16,7 @@ import threading
 import time
 import unittest
 from contextlib import redirect_stdout
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MEM = os.path.join(HERE, "mem.py")
@@ -537,6 +540,252 @@ class Protocol(Base):
         self.assertTrue(r[0]["result"]["isError"])
         self.assertEqual(r[1]["result"], {})
 
+
+class GraphLevel(unittest.TestCase):
+    """FP-3: mức đồ thị là hàm thuần của năm cờ, kiểm đủ 32 tổ hợp."""
+
+    def test_fp3_moi_to_hop(self):
+        for c, l, i, b, d in itertools.product([False, True], repeat=5):
+            got, key = mem.graph_level(c, l, i, b, d), (c, l, i, b, d)
+            self.assertEqual(got == "Match", c and l and not b and not d, key)
+            self.assertEqual(got == "Error", c and l and b, key)
+            self.assertEqual(got == "Estimate", c and not l and not i, key)
+            self.assertEqual(got == "Drift", c and l and not b and d, key)
+            self.assertEqual(got == "Unknown", (not c) or (c and not l and i), key)
+            if not c:
+                self.assertEqual(got, "Unknown", key)
+
+
+class GraphStatus(unittest.TestCase):
+    """Phân tích đầu ra porcelain: định dạng từng loại dòng, dòng lạ, mã thoát khớp dòng stale/issue."""
+
+    WS, P = "/ws", "/ws/P"
+    OK = (f"workspace\t{WS}\nproject\t{P}\tP\tok\t1700000000\n"
+          f"drift\t{P}\tsrc/core\tmain\t0123456789abcdef\t+1/-0 commit\n"
+          f"note\t{P}\tignore-changed\n")
+
+    def test_parse_binh_thuong(self):
+        r = mem.parse_graph_status(0, self.OK)
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["workspace"], self.WS)
+        self.assertEqual(r["projects"], {self.P})
+        self.assertEqual(r["drift"], [(self.P, "src/core", "main", "0123456789abcdef", "+1/-0 commit")])
+        self.assertEqual(r["notes"], {self.P: ["ignore-changed"]})
+
+    def test_parse_stale_can_rc1(self):
+        r = mem.parse_graph_status(1, f"workspace\t{self.WS}\nproject\t{self.P}\tP\tok\t1\n"
+                                      f"stale\t{self.P}\t1700000000\t48\t24\n")
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["stale"], {self.P: [(48, 24)]})
+
+    def test_parse_sai_ma_thoat(self):
+        self.assertFalse(mem.parse_graph_status(0, f"workspace\t{self.WS}\nissue\t{self.P}\tnever-built\n")["ok"])
+        self.assertFalse(mem.parse_graph_status(1, self.OK)["ok"])
+
+    def test_parse_dong_la(self):
+        head = f"workspace\t{self.WS}\n"
+        for text in ("", "project\t/ws/P\tP\tok\t1\n", head + "foo\tbar\n",
+                     head + f"drift\t{self.P}\tsrc\tmain\tabc\n",
+                     head + f"project\t{self.P}\tP\tok\t1\nworkspace\t{self.WS}\n",
+                     head + f"project\t{self.P}\tP\tok\tkhong\n",
+                     head + f"project\t\tP\tok\t1\n",
+                     head + f"stale\t{self.P}\tx\t48\t24\n",
+                     head + f"note\t{self.P}\tx\textra\n", head + "\x00\n"):
+            self.assertFalse(mem.parse_graph_status(0, text)["ok"], repr(text))
+
+    def test_script_thieu(self):
+        self.assertEqual(mem.graph_status("/nonexistent/graph-refresh.sh")["reason"], "script thiếu")
+
+
+class GraphDoctor(Base):
+    """cmd_doctor với script giả (MEM_GRAPH_REFRESH) và Hindsight giả."""
+
+    PROJ = "project\t{A}\tP\tok\t1700000000"
+
+    def setUp(self):
+        super().setUp()
+        self.set_project(self.root)
+        os.makedirs(f"{self.root}/graphify-out", exist_ok=True)
+        self.graph = f"{self.root}/graphify-out/graph.json"
+        with open(self.graph, "w") as f:
+            f.write("{}")
+        self.ws = f"{self.t}/ws"
+        os.makedirs(self.ws, exist_ok=True)
+
+    def set_project(self, root):
+        with open(f"{self.t}/projects.json", "w") as f:
+            json.dump({"projects": [{"name": "P", "root": root, "bank": "b", "graph": root, "main": {}}]}, f)
+
+    def fake(self, text, rc=0, script_body=None):
+        """Script giả in `text`, thoát `rc` (hoặc chạy `script_body`); mỗi lần gọi ghi calls.log."""
+        d = f"{self.t}/fake"
+        os.makedirs(d, exist_ok=True)
+        data, calls, script = f"{d}/out.txt", f"{d}/calls.log", f"{d}/graph-refresh.sh"
+        with open(data, "w", encoding="utf-8") as f:
+            f.write(text)
+        body = script_body or f"cat {shlex.quote(data)}\nexit {rc}\n"
+        with open(script, "w") as f:
+            f.write(f"#!/bin/bash\necho \"$*\" >> {shlex.quote(calls)}\n{body}")
+        os.environ["MEM_GRAPH_REFRESH"] = script
+        self.addCleanup(os.environ.pop, "MEM_GRAPH_REFRESH", None)
+        return calls
+
+    def doctor(self):
+        with redirect_stdout(io.StringIO()) as out, mock.patch.object(mem, "hindsight", return_value={"banks": []}):
+            rc = mem.main(["doctor"])
+        return rc, out.getvalue()
+
+    def rows(self, *extra, abs_path=None):
+        """Đầu ra porcelain: workspace là self.t; {A} trong dòng là <abs> của dự án P."""
+        a = abs_path or self.root
+        lines = [f"workspace\t{self.t}"] + list(extra)
+        return "".join(r.replace("{A}", a) + "\n" for r in lines)
+
+    DRIFT = "drift\t{A}\tsrc/api\tmain\tabc123def456\t+1/-0 commit"
+
+    def test_chi_drift_mot_dong_tin(self):
+        calls = self.fake(self.rows(self.PROJ, self.DRIFT))
+        rc, out = self.doctor()
+        self.assertEqual(rc, 0)
+        self.assertIn("tin   P: lệch commit ở src/api (+1/-0 commit); dựng lại lúc 3 giờ sáng", out)
+        self.assertNotIn("khớp commit", out)
+        self.assertIn("Không có vấn đề.", out)
+        with open(calls) as f:
+            self.assertEqual(f.read().splitlines(), ["status --porcelain"])
+
+    def test_nhieu_repo_gom_mot_dong(self):
+        self.fake(self.rows(self.PROJ, self.DRIFT,
+                            "drift\t{A}\tsrc/core-api\tmain\tfedcba987654\t+124/-0 commit"))
+        rc, out = self.doctor()
+        self.assertEqual(rc, 0)
+        lines = [ln for ln in out.splitlines() if "lệch commit ở" in ln]
+        self.assertEqual(len(lines), 1)
+        self.assertIn("src/api (+1/-0 commit), src/core-api (+124/-0 commit)", lines[0])
+
+    def test_stale_la_loi_ten_repo_gio_nguong(self):
+        self.fake(self.rows(self.PROJ, self.DRIFT, "stale\t{A}\t1700000000\t48\t24"), rc=1)
+        rc, out = self.doctor()
+        self.assertEqual(rc, 1)
+        self.assertIn("LỖI  P: lệch commit quá ngưỡng ở src/api: 48 giờ, ngưỡng 24 giờ", out)
+
+    def test_issue_never_built_giai_thich(self):
+        self.fake(self.rows(self.PROJ, "issue\t{A}\tnever-built"), rc=1)
+        rc, out = self.doctor()
+        self.assertEqual(rc, 1)
+        self.assertIn("LỖI  P: chưa từng dựng (never-built)", out)
+
+    def test_build_error_giai_thich(self):
+        self.fake(self.rows(self.PROJ, "issue\t{A}\tbuild-error"), rc=1)
+        rc, out = self.doctor()
+        self.assertEqual(rc, 1)
+        self.assertIn("LỖI  P: lần dựng gần nhất lỗi (build-error)", out)
+
+    def test_note_la_tin(self):
+        self.fake(self.rows(self.PROJ, "note\t{A}\tignore-changed"))
+        rc, out = self.doctor()
+        self.assertEqual(rc, 0)
+        self.assertIn("tin   P: .graphifyignore đã đổi", out)
+        self.assertIn("đồ thị khớp commit", out)
+
+    def test_note_last_attempt(self):
+        self.fake(self.rows(self.PROJ, "note\t{A}\tlast-attempt-skipped"))
+        rc, out = self.doctor()
+        self.assertEqual(rc, 0)
+        self.assertIn("lần dựng gần nhất bị bỏ qua", out)
+
+    def test_khong_lech(self):
+        self.fake(self.rows(self.PROJ))
+        rc, out = self.doctor()
+        self.assertEqual(rc, 0)
+        self.assertIn("ổn   P: đồ thị khớp commit, dựng", out)
+        self.assertIn("Không có vấn đề.", out)
+
+    def test_trong_workspace_thieu_dong_project(self):
+        self.fake(self.rows())
+        rc, out = self.doctor()
+        self.assertEqual(rc, 0)
+        self.assertIn("tin   P: không so được commit của đồ thị: status không thấy dự án", out)
+        self.assertNotIn("khớp commit", out)
+
+    def test_abs_khac_thi_khong_khop(self):
+        self.fake(self.rows(self.PROJ, abs_path=f"{self.t}/khac/P"))
+        rc, out = self.doctor()
+        self.assertEqual(rc, 0)
+        self.assertIn("không so được commit của đồ thị: status không thấy dự án", out)
+
+    def test_graph_thieu_la_loi_va_bo_qua_doi_chieu(self):
+        os.remove(self.graph)
+        self.fake(self.rows(self.PROJ))
+        rc, out = self.doctor()
+        self.assertEqual(rc, 1)
+        self.assertIn("LỖI  P: không có đồ thị", out)
+        self.assertNotIn("khớp commit", out)
+        self.assertNotIn("ổn   P: đồ thị", out)
+
+    def test_ngoai_workspace_co_commit_moi(self):
+        os.utime(self.graph, (1000, 1000))  # giờ dựng rất cũ: mọi commit đều mới hơn
+        n = int(sh(self.root, "rev-list", "--count", "HEAD"))
+        self.fake(f"workspace\t{self.ws}\n")
+        rc, out = self.doctor()
+        self.assertEqual(rc, 0)
+        self.assertIn("tin   P: nằm ngoài workspace, ước lượng theo giờ dựng", out)
+        self.assertIn(f"khoảng {n} commit mới hơn đồ thị", out)
+
+    def test_ngoai_workspace_khong_co_commit_moi(self):
+        future = int(time.time()) + 3600
+        os.utime(self.graph, (future, future))
+        self.fake(f"workspace\t{self.ws}\n")
+        rc, out = self.doctor()
+        self.assertEqual(rc, 0)
+        self.assertIn("ổn   P: nằm ngoài workspace, ước lượng theo giờ dựng", out)
+        self.assertIn("không có commit nào mới hơn đồ thị", out)
+
+    def test_ngoai_workspace_git_loi(self):
+        plain = f"{self.t}/plain"
+        os.makedirs(f"{plain}/graphify-out")
+        with open(f"{plain}/graphify-out/graph.json", "w") as f:
+            f.write("{}")
+        self.set_project(plain)
+        os.utime(f"{plain}/graphify-out/graph.json", (1000, 1000))
+        self.fake(f"workspace\t{self.ws}\n")
+        rc, out = self.doctor()
+        self.assertEqual(rc, 0)
+        self.assertIn("tin   P: nằm ngoài workspace, ước lượng theo giờ dựng", out)
+        self.assertIn("không đo được: git không đọc được lịch sử commit", out)
+
+    def test_script_thieu_mot_dong_chung(self):
+        os.environ["MEM_GRAPH_REFRESH"] = f"{self.t}/khong-co.sh"
+        self.addCleanup(os.environ.pop, "MEM_GRAPH_REFRESH", None)
+        rc, out = self.doctor()
+        self.assertEqual(rc, 0)
+        self.assertIn("tin   không so được commit của đồ thị: script thiếu", out)
+        self.assertEqual(out.count("không so được commit của đồ thị"), 1)
+        self.assertIn("ổn   P: đồ thị dựng", out)
+        self.assertNotIn("khớp commit", out)
+
+    def test_thoat_2(self):
+        self.fake(self.rows(self.PROJ), rc=2)
+        rc, out = self.doctor()
+        self.assertEqual(rc, 0)
+        self.assertIn("tin   không so được commit của đồ thị: script thoát 2", out)
+        self.assertNotIn("khớp commit", out)
+
+    def test_dong_la(self):
+        self.fake(self.rows(self.PROJ, "bí-ẩn\t{A}\tx"))
+        rc, out = self.doctor()
+        self.assertEqual(rc, 0)
+        self.assertIn("không so được commit của đồ thị: dòng lạ trong đầu ra status", out)
+        self.assertNotIn("khớp commit", out)
+
+    def test_quay_qua_han_dung_ca_nhom_tien_trinh(self):
+        # Con của bash (sleep) giữ ống stdout: nếu chỉ giết bash thì chờ tới 30 giây.
+        self.fake("", script_body="sleep 30 &\nwait\n")
+        start = time.time()
+        with mock.patch.object(mem, "GRAPH_TIMEOUT", 1):
+            rc, out = self.doctor()
+        self.assertLess(time.time() - start, 10)
+        self.assertEqual(rc, 0)
+        self.assertIn("không so được commit của đồ thị: quá 1 giây", out)
 
 if __name__ == "__main__":
     start = time.time()

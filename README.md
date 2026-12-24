@@ -29,7 +29,7 @@ kỳ bằng systemd user timer, không cần hook trong từng repo công ty.
 
 ```bash
 ./graph-refresh.sh update [--project DIR] [--create] [--always] [--wait] [--accept-shrink]
-./graph-refresh.sh status [--project DIR]     # exit != 0 khi có dự án cũ/lỗi
+./graph-refresh.sh status [--project DIR] [--porcelain]  # exit != 0 khi có dự án cũ/lỗi
 ./graph-refresh.sh restore --project DIR [--wait]  # quay về bản graphify-out trước đó (prev)
 ./graph-refresh.sh timer install|uninstall    # systemd user timer: 3 giờ sáng mỗi ngày
 ./graph-refresh.sh lock-path                  # đường dẫn khoá host toàn cục
@@ -39,6 +39,21 @@ kỳ bằng systemd user timer, không cần hook trong từng repo công ty.
   án chưa có `graphify-out/`. `--always`: ép dựng lại. `--wait`: chờ khoá host
   thay vì bỏ qua. `--accept-shrink`: chấp nhận graph giảm node vượt ngưỡng
   (vẫn từ chối khi có cảnh báo dependency).
+- `status --porcelain` in đầu ra máy đọc được, không in gì khác ngoài các dòng
+  TSV, cho `mem doctor` dùng. Dòng `workspace <WORKSPACE_DIR>` luôn đứng đầu (kể
+  cả khi không có dự án). Mỗi dự án có dòng `project <abs> <rel> <last_result|-> <last_success|0>`,
+  đứng trước mọi dòng khác của dự án đó. Các loại còn lại:
+  - `drift <abs> <repo> <nhánh|-> <HEAD 12 ký tự|-> <mô tả>`: repo lệch HEAD; mô tả
+    có `+a/-b commit` khi đếm được;
+  - `stale <abs> <onset epoch> <giờ lệch> <ngưỡng giờ>`: đồ thị cũ quá ngưỡng;
+  - `issue <abs> <mã>` với mã `never-built`, `no-success`, `no-fingerprint`,
+    `restore-inflight`, `build-error`;
+  - `note <abs> <mã>` với mã `ignore-changed`, `restored`, `last-attempt-skipped`,
+    `last-attempt-busy` (chỉ khi có `last_error`).
+
+  Mã thoát của `--porcelain` giống hệt bản thường: 1 khi có dòng `stale` hoặc
+  `issue`, 0 khi không, 2 khi sai tham số. Đầu ra này không in nội dung
+  `last_error`.
 - `status` in từng repo con lệch HEAD so với đồ thị (kể cả repo **mới thêm**);
   exit khác 0 khi có dự án chưa dựng, lần dựng gần nhất lỗi, hoặc đồ thị đã
   lệch quá `GRAPH_STALE_HOURS` giờ — ngưỡng tính **từ lúc bắt đầu lệch**
@@ -146,6 +161,42 @@ mem/mem.py doctor                 # kiểm tra cấu hình, đồ thị, ghi l�
 mem/mem.py register               # thêm dự án vào bảng (init-ai-project.sh tự gọi)
 python3 mem/test_mem.py           # bộ test
 ```
+
+### `mem doctor` và đồ thị lệch commit
+
+`doctor` chạy `graph-refresh.sh status --porcelain` **một lần** (hạn 60 giây; không
+chạy `update`, không ghi state) rồi xếp mức từng dự án theo commit, không chỉ theo
+giờ dựng:
+
+| Kết quả | In ra | Tính là vấn đề |
+|---|---|---|
+| Không lệch | `ổn   <dự án>: đồ thị khớp commit, dựng <giờ>` | không |
+| Lệch commit trong ngưỡng, một hoặc nhiều repo | một dòng `tin   <dự án>: lệch commit ở <repo> (<nhánh>, HEAD ..., +a/-b commit), ...; dựng lại lúc 3 giờ sáng`, gom mọi repo; không có dòng `ổn` cho dự án đó | không |
+| Đồ thị cũ quá ngưỡng, chưa dựng, thiếu dấu vết, restore dở, lần dựng lỗi | `LỖI  <dự án>: lệch commit quá ngưỡng ở <repo>: N giờ, ngưỡng M giờ` hoặc `<lý do> (<mã>)`, kèm `— chạy graph-refresh.sh status` | có, `doctor` thoát 1 |
+| Có `note`: `.graphifyignore` đổi, bản khôi phục, lần dựng gần nhất bị bỏ qua/bận | mỗi note một dòng `tin` | không |
+| Trong workspace nhưng status không có dòng `project` của dự án | `tin   <dự án>: không so được commit của đồ thị: status không thấy dự án` | không |
+| Nằm ngoài workspace, đếm được commit | `ổn   ...: nằm ngoài workspace, ước lượng theo giờ dựng (dựng <giờ>): không có commit nào mới hơn đồ thị` nếu 0; `tin   ...: khoảng N commit mới hơn đồ thị` nếu N > 0 | không |
+| Nằm ngoài workspace, git không đọc được lịch sử | `tin   ...: nằm ngoài workspace, ước lượng theo giờ dựng (...); không đo được: <lý do>` | không |
+| Không có `graph.json` | `LỖI  <dự án>: không có đồ thị <đường dẫn>`; không so commit | có |
+| Status không so được: script thiếu, quá 60 giây, thoát khác 0/1, hoặc in dòng lạ | một dòng chung `tin   không so được commit của đồ thị: <lý do>` (in một lần); mỗi dự án có một dòng `ổn   <dự án>: đồ thị dựng <giờ>`, không có chữ "khớp commit" | không |
+
+Hằng số và đường dẫn script:
+
+- Script là `MEM_GRAPH_REFRESH` nếu đặt; nếu không thì `graph-refresh.sh` ở gốc repo
+  chứa `mem.py`, tính theo đường dẫn thật (sau khi giải symlink `~/.local/bin/mem`).
+- Lịch dựng đồ thị vẫn 3 giờ sáng mỗi ngày. Lệch trong ngày là `tin`, không phải lỗi.
+
+Chạy từ worktree (chưa merge). `~/.local/bin/mem` trỏ về checkout chính, nên lệnh
+`mem doctor` gõ trên PATH vẫn chạy mã của `main`. Muốn xem hành vi của nhánh này:
+
+```bash
+cd <thư mục worktree của nhánh này>
+GRAPH_REFRESH_ENV_FILE=/home/<user>/ai-infra/.env python3 -I mem/mem.py doctor   # mem.py và script của worktree
+```
+
+Sau khi nhánh này được merge vào `main`, `mem doctor` gõ trên PATH (checkout chính) cũng
+có hành vi này, không cần biến môi trường nào thêm. Trước khi merge, lệnh đó vẫn chạy
+mã cũ của `main`. Đây là lý do bảng trên có thể khác đầu ra `mem doctor` của PATH.
 
 Đăng ký một lần ở mức người dùng cho cả bốn agent (gỡ bằng `mcp remove mem`):
 
