@@ -317,7 +317,7 @@ class Expiry(Base):
         with mem.Store() as s:
             with s.tx():
                 s.touch("ade:ade-r-9:t", "P", self.root, "ade-r-9")
-            for status, want in (("executing", "open"), ("completed", "closed")):
+            for status, want in (("executing", "open"), ("canceled", "closed")):
                 with open(f"{self.t}/paseo/ade-runs/ade-r-9.json", "w") as f:
                     json.dump({"status": status}, f)
                 mem.gc(s, force=True)

@@ -412,7 +412,7 @@ def gc(store, force=False):
         for r in store.q("SELECT id, run_id, last FROM threads WHERE status='open' "
                          "AND run_id IS NOT NULL"):
             run = ade_run(r["run_id"])
-            if run and run.get("status") in ("completed", "failed", "cancelled", "aborted", "rejected"):
+            if run and run.get("status") in ("completed", "failed", "canceled"):
                 store.db.execute("UPDATE threads SET status='closed', outcome=?, closed=? WHERE id=?",
                                  ("run " + run["status"], t, r["id"]))
         store.db.execute("UPDATE promos SET state='expired', updated=? "
