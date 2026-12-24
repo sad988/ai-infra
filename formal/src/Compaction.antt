@@ -1,0 +1,173 @@
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from std.Bool use Bool, true, false, true≢false, false≢true
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, refl, ap, ◌∙◌, subst
+from std.Logic use ◌↔◌
+
+-- Sự kiện của phiên: lượt tool không sửa file, lượt sửa file, lần nén (b: có nằm trong khoảng đo không).
+pub data Ev : Type 0 where
+  Tool : Ev
+  Edit : Ev
+  Compact : Bool → Ev
+
+-- Kết quả phân loại cho một lần nén: số lượt tool đến lần sửa file kế tiếp, lần nén khác, hoặc hết phiên.
+pub data Gap : Type 0 where
+  Measured : ℕ → Gap
+  Recompacted : Gap
+  EndOfFile : Gap
+
+-- gapGo m xs: m là số lượt tool đã đếm trước đó.
+pub gapGo : ℕ → List Ev → Gap
+gapGo m [] = EndOfFile
+gapGo m (Tool ∷ xs) = gapGo (suc m) xs
+gapGo m (Edit ∷ xs) = Measured m
+gapGo m (Compact b ∷ xs) = Recompacted
+
+-- Phần đuôi sau một lần nén.
+pub gap : List Ev → Gap
+gap xs = gapGo zero xs
+
+-- Mỗi lần nén trong khoảng đo đúng một kết quả; lần nén ngoài khoảng không được phân loại.
+pub gaps : List Ev → List Gap
+gaps [] = []
+gaps (Tool ∷ xs) = gaps xs
+gaps (Edit ∷ xs) = gaps xs
+gaps (Compact false ∷ xs) = gaps xs
+gaps (Compact true ∷ xs) = gap xs ∷ gaps xs
+
+pub nM : List Gap → ℕ
+nM [] = zero
+nM (Measured n ∷ gs) = suc (nM gs)
+nM (Recompacted ∷ gs) = nM gs
+nM (EndOfFile ∷ gs) = nM gs
+
+pub nR : List Gap → ℕ
+nR [] = zero
+nR (Measured n ∷ gs) = nR gs
+nR (Recompacted ∷ gs) = suc (nR gs)
+nR (EndOfFile ∷ gs) = nR gs
+
+pub nE : List Gap → ℕ
+nE [] = zero
+nE (Measured n ∷ gs) = nE gs
+nE (Recompacted ∷ gs) = nE gs
+nE (EndOfFile ∷ gs) = suc (nE gs)
+
+pub countT : List Ev → ℕ
+countT [] = zero
+countT (Tool ∷ xs) = countT xs
+countT (Edit ∷ xs) = countT xs
+countT (Compact false ∷ xs) = countT xs
+countT (Compact true ∷ xs) = suc (countT xs)
+
+-- Bộ phân biệt hàng cho các kết quả.
+isMeas : Gap → Bool
+isMeas (Measured n) = true
+isMeas Recompacted = false
+isMeas EndOfFile = false
+
+isRec : Gap → Bool
+isRec (Measured n) = false
+isRec Recompacted = true
+isRec EndOfFile = false
+
+isEOF : Gap → Bool
+isEOF (Measured n) = false
+isEOF Recompacted = false
+isEOF EndOfFile = true
+
+valueOf : Gap → ℕ
+valueOf (Measured n) = n
+valueOf Recompacted = zero
+valueOf EndOfFile = zero
+
+-- Hình dạng của phần đuôi.
+pub data MeasureA : ℕ → ℕ → List Ev → Type 0 where
+  mEdit : (m : ℕ) (rest : List Ev) → MeasureA m m (Edit ∷ rest)
+  mTool : (m n : ℕ) (rest : List Ev) → MeasureA (suc m) n rest → MeasureA m n (Tool ∷ rest)
+
+pub data RecA : List Ev → Type 0 where
+  rHere : (b : Bool) (rest : List Ev) → RecA (Compact b ∷ rest)
+  rTool : (rest : List Ev) → RecA rest → RecA (Tool ∷ rest)
+
+pub data OnlyT : List Ev → Type 0 where
+  oNil : OnlyT []
+  oTool : (rest : List Ev) → OnlyT rest → OnlyT (Tool ∷ rest)
+
+-- Ba chiều của gapGo.
+measure-fwd : (xs : List Ev) (m n : ℕ) → gapGo m xs ≡ Measured n → MeasureA m n xs
+unfolding gapGo isMeas valueOf
+measure-fwd [] m n p = absurd (false≢true (ap isMeas p))
+measure-fwd (Tool ∷ xs) m n p = mTool m n xs (measure-fwd xs (suc m) n p)
+measure-fwd (Edit ∷ xs) m n p = subst (λ k. MeasureA m k (Edit ∷ xs)) (ap valueOf p) (mEdit m xs)
+measure-fwd (Compact b ∷ xs) m n p = absurd (false≢true (ap isMeas p))
+
+measure-bwd : (xs : List Ev) (m n : ℕ) → MeasureA m n xs → gapGo m xs ≡ Measured n
+unfolding gapGo
+measure-bwd (Edit ∷ rest) m n (mEdit k r) = refl
+measure-bwd (Tool ∷ rest) m n (mTool k l r q) = measure-bwd rest (suc m) n q
+measure-bwd [] m n x' = elim x' [ ]
+measure-bwd (Compact _ ∷ rest) m n x5 = elim x5 [ ]
+
+rec-fwd : (xs : List Ev) (m : ℕ) → gapGo m xs ≡ Recompacted → RecA xs
+unfolding gapGo isRec
+rec-fwd [] m p = absurd (false≢true (ap isRec p))
+rec-fwd (Tool ∷ xs) m p = rTool xs (rec-fwd xs (suc m) p)
+rec-fwd (Edit ∷ xs) m p = absurd (false≢true (ap isRec p))
+rec-fwd (Compact b ∷ xs) m p = rHere b xs
+
+rec-bwd : (xs : List Ev) (m : ℕ) → RecA xs → gapGo m xs ≡ Recompacted
+unfolding gapGo
+rec-bwd (Compact b ∷ rest) m (rHere c r) = refl
+rec-bwd (Tool ∷ rest) m (rTool r q) = rec-bwd rest (suc m) q
+rec-bwd [] m x' = elim x' [ ]
+rec-bwd (Edit ∷ rest) m x4 = elim x4 [ ]
+
+eof-fwd : (xs : List Ev) (m : ℕ) → gapGo m xs ≡ EndOfFile → OnlyT xs
+unfolding gapGo isMeas isRec
+eof-fwd [] m p = oNil
+eof-fwd (Tool ∷ xs) m p = oTool xs (eof-fwd xs (suc m) p)
+eof-fwd (Edit ∷ xs) m p = absurd (true≢false (ap isMeas p))
+eof-fwd (Compact b ∷ xs) m p = absurd (true≢false (ap isRec p))
+
+eof-bwd : (xs : List Ev) (m : ℕ) → OnlyT xs → gapGo m xs ≡ EndOfFile
+unfolding gapGo
+eof-bwd [] m oNil = refl
+eof-bwd (Tool ∷ rest) m (oTool r q) = eof-bwd rest (suc m) q
+eof-bwd (Edit ∷ rest) m x3 = elim x3 [ ]
+eof-bwd (Compact _ ∷ rest) m x5 = elim x5 [ ]
+
+-- Khi phần đuôi có dạng xác định, kết quả là đúng một loại.
+pub gap-measured-iff : (n : ℕ) (xs : List Ev) → (gap xs ≡ Measured n) ↔ MeasureA zero n xs
+unfolding gap
+gap-measured-iff n xs = (measure-fwd xs zero n, measure-bwd xs zero n)
+
+pub gap-recompacted-iff : (xs : List Ev) → (gap xs ≡ Recompacted) ↔ RecA xs
+unfolding gap
+gap-recompacted-iff xs = (rec-fwd xs zero, rec-bwd xs zero)
+
+pub gap-endoffile-iff : (xs : List Ev) → (gap xs ≡ EndOfFile) ↔ OnlyT xs
+unfolding gap
+gap-endoffile-iff xs = (eof-fwd xs zero, eof-bwd xs zero)
+
+pub gap-counts-nonedit-tools-before-first-edit : ((n : ℕ) (xs : List Ev) → (gap xs ≡ Measured n) ↔ MeasureA zero n xs) × ((xs : List Ev) → (gap xs ≡ Recompacted) ↔ RecA xs) × ((xs : List Ev) → (gap xs ≡ EndOfFile) ↔ OnlyT xs)
+gap-counts-nonedit-tools-before-first-edit = (gap-measured-iff, gap-recompacted-iff, gap-endoffile-iff)
+
+-- Phân hoạch: tổng ba số đếm bằng số lần nén trong khoảng đo.
+tot-cons : (g : Gap) (gs : List Gap) → nM (g ∷ gs) + nR (g ∷ gs) + nE (g ∷ gs) ≡ suc (nM gs + nR gs + nE gs)
+unfolding nM nR nE
+tot-cons (Measured n) gs = omega
+tot-cons Recompacted gs = omega
+tot-cons EndOfFile gs = omega
+
+nil-tot : nM [] + nR [] + nE [] ≡ zero
+unfolding nM nR nE
+nil-tot = refl
+
+pub compaction-partition-total : (xs : List Ev) → nM (gaps xs) + nR (gaps xs) + nE (gaps xs) ≡ countT xs
+unfolding gaps countT
+compaction-partition-total [] = nil-tot
+compaction-partition-total (Tool ∷ xs) = compaction-partition-total xs
+compaction-partition-total (Edit ∷ xs) = compaction-partition-total xs
+compaction-partition-total (Compact false ∷ xs) = compaction-partition-total xs
+compaction-partition-total (Compact true ∷ xs) = tot-cons (gap xs) (gaps xs) ∙ ap suc (compaction-partition-total xs)

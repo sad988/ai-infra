@@ -1,0 +1,139 @@
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌<◌, ◌≤◌
+from native.Bool use leb, ltb, leb-eq-true_iff, leb-eq-false_iff, ltb-eq-true_iff, ltb-eq-false_iff
+from std.Bool use Bool, true, false, cond, true≢false, false≢true
+from std.Option use Option, some, none
+from std.Logic use ◌↔◌, ◌∨₁◌, ◌⊎◌, ◌≢◌, inl, inr
+from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌
+
+-- Kết luận G3 (mem stats): ChuaKetLuan, Dat, ChuaDat.
+pub data Verdict : Type 0 where
+  ChuaKetLuan : Verdict
+  Dat : Verdict
+  ChuaDat : Verdict
+
+-- Nhánh theo tỷ lệ: đủ 30% là Dat, dưới là ChuaDat.
+pub jt : Bool → Verdict
+jt true = Dat
+jt false = ChuaDat
+
+-- Khi đã đo được: since < e là ChuaKetLuan; còn lại theo tỷ lệ.
+pub judge : ℕ → ℕ → ℕ → ℕ → Verdict
+judge since e num den = cond (ltb since e) ChuaKetLuan (jt (leb (3 * den) (10 * num)))
+
+-- gate b x: None khi b đúng (until ≤ e), còn lại là x.
+gate : Bool → Option Verdict → Option Verdict
+gate true x = none
+gate false x = x
+
+-- Mô hình: since, until, mốc E tuỳ chọn (Option ℕ), tử số, mẫu số. none = không đo được.
+pub g3_verdict : (since until : ℕ) → Option ℕ → ℕ → ℕ → Option Verdict
+g3_verdict since until none num den = none
+g3_verdict since until (some e) num zero = none
+g3_verdict since until (some e) num (suc d) = gate (leb until e) (some (judge since e num (suc d)))
+
+-- Bộ phân biệt và lấy giá trị.
+isCK : Verdict → Bool
+isCK ChuaKetLuan = true
+isCK Dat = false
+isCK ChuaDat = false
+
+isDat : Verdict → Bool
+isDat ChuaKetLuan = false
+isDat Dat = true
+isDat ChuaDat = false
+
+fromSome : Verdict → Option Verdict → Verdict
+fromSome d (some v) = v
+fromSome d none = d
+
+some-inj : (a b : Verdict) → some a ≡ some b → a ≡ b
+unfolding fromSome
+some-inj a b p = ap (fromSome ChuaKetLuan) p
+
+bool-cases : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+bool-cases true = inl refl
+bool-cases false = inr refl
+
+isSomeB : Option Verdict → Bool
+isSomeB (some v) = true
+isSomeB none = false
+
+some≢none : (v : Verdict) → some v ≢ none
+unfolding isSomeB
+some≢none v p = true≢false (ap isSomeB p)
+
+
+-- Các bổ đề về jt, judge, gate.
+jt-not-ck : (c : Bool) → jt c ≡ ChuaKetLuan → ⊥
+unfolding jt isCK
+jt-not-ck true p = false≢true (ap isCK p)
+jt-not-ck false p = false≢true (ap isCK p)
+
+jt-dat : (c : Bool) → jt c ≡ Dat → c ≡ true
+unfolding jt isDat
+jt-dat true p = refl
+jt-dat false p = absurd (false≢true (ap isDat p))
+
+jt-chuadat : (c : Bool) → jt c ≡ ChuaDat → c ≡ false
+unfolding jt isDat
+jt-chuadat true p = absurd (true≢false (ap isDat p))
+jt-chuadat false p = refl
+
+judge-lt : (since e num den : ℕ) → ltb since e ≡ true → judge since e num den ≡ ChuaKetLuan
+unfolding judge
+judge-lt since e num den h = ap (λ b. cond b ChuaKetLuan (jt (leb (3 * den) (10 * num)))) h
+
+judge-ge : (since e num den : ℕ) → ltb since e ≡ false → judge since e num den ≡ jt (leb (3 * den) (10 * num))
+unfolding judge
+judge-ge since e num den h = ap (λ b. cond b ChuaKetLuan (jt (leb (3 * den) (10 * num)))) h
+
+leb-false-of : (until e : ℕ) → e < until → leb until e ≡ false
+leb-false-of until e h = (leb-eq-false_iff until e).1 h
+
+g3-some : (since until e num d : ℕ) → e < until → g3_verdict since until (some e) num (suc d) ≡ some (judge since e num (suc d))
+unfolding g3_verdict gate
+g3-some since until e num d h = ap (λ b. gate b (some (judge since e num (suc d)))) (leb-false-of until e h)
+
+-- Phân loại khi đã đo: ba bổ đề theo kết quả.
+judge-ck-iff : (since e num den : ℕ) → (judge since e num den ≡ ChuaKetLuan) ↔ (since < e)
+judge-ck-iff since e num den = (λ p. elim (bool-cases (ltb since e)) [ inl h ↦ (ltb-eq-true_iff since e).0 h | inr h ↦ absurd (jt-not-ck (leb (3 * den) (10 * num)) (sym (judge-ge since e num den h) ∙ p)) ], λ h. judge-lt since e num den ((ltb-eq-true_iff since e).1 h))
+
+judge-dat-iff : (since e num den : ℕ) → (judge since e num den ≡ Dat) ↔ ((e ≤ since) × (3 * den ≤ 10 * num))
+unfolding isCK jt judge
+judge-dat-iff since e num den = (λ p. elim (bool-cases (ltb since e)) [ inl h ↦ absurd (true≢false (ap isCK (sym (judge-lt since e num den h) ∙ p))) | inr h ↦ ((ltb-eq-false_iff since e).0 h, (leb-eq-true_iff (3 * den) (10 * num)).0 (jt-dat (leb (3 * den) (10 * num)) (sym (judge-ge since e num den h) ∙ p))) ], λ q. judge-ge since e num den ((ltb-eq-false_iff since e).1 q.0) ∙ ap jt ((leb-eq-true_iff (3 * den) (10 * num)).1 q.1))
+
+judge-chuadat-iff : (since e num den : ℕ) → (judge since e num den ≡ ChuaDat) ↔ ((e ≤ since) × (10 * num < 3 * den))
+unfolding isCK jt judge
+judge-chuadat-iff since e num den = (λ p. elim (bool-cases (ltb since e)) [ inl h ↦ absurd (true≢false (ap isCK (sym (judge-lt since e num den h) ∙ p))) | inr h ↦ ((ltb-eq-false_iff since e).0 h, (leb-eq-false_iff (3 * den) (10 * num)).0 (jt-chuadat (leb (3 * den) (10 * num)) (sym (judge-ge since e num den h) ∙ p))) ], λ q. judge-ge since e num den ((ltb-eq-false_iff since e).1 q.0) ∙ ap jt ((leb-eq-false_iff (3 * den) (10 * num)).1 q.1))
+
+-- Bổ đề về ngưỡng cho G3 (từng kết luận trên mốc E).
+g3-ck-iff : (since until e num d : ℕ) → since < until → e < until → (g3_verdict since until (some e) num (suc d) ≡ some ChuaKetLuan) ↔ (since < e)
+g3-ck-iff since until e num d h0 h = ((λ p. (judge-ck-iff since e num (suc d)).0 (some-inj (judge since e num (suc d)) ChuaKetLuan ((sym (g3-some since until e num d h)) ∙ p))), λ q. (g3-some since until e num d h) ∙ ap some ((judge-ck-iff since e num (suc d)).1 q))
+
+g3-dat-iff : (since until e num d : ℕ) → since < until → e < until → (g3_verdict since until (some e) num (suc d) ≡ some Dat) ↔ ((e ≤ since) × (3 * suc d ≤ 10 * num))
+g3-dat-iff since until e num d h0 h = ((λ p. (judge-dat-iff since e num (suc d)).0 (some-inj (judge since e num (suc d)) Dat ((sym (g3-some since until e num d h)) ∙ p))), λ q. (g3-some since until e num d h) ∙ ap some ((judge-dat-iff since e num (suc d)).1 q))
+
+g3-chuadat-iff : (since until e num d : ℕ) → since < until → e < until → (g3_verdict since until (some e) num (suc d) ≡ some ChuaDat) ↔ ((e ≤ since) × (10 * num < 3 * suc d))
+g3-chuadat-iff since until e num d h0 h = ((λ p. (judge-chuadat-iff since e num (suc d)).0 (some-inj (judge since e num (suc d)) ChuaDat ((sym (g3-some since until e num d h)) ∙ p))), λ q. (g3-some since until e num d h) ∙ ap some ((judge-chuadat-iff since e num (suc d)).1 q))
+
+-- Các mệnh đề về None.
+g3-none-when-no-event : (since until num den : ℕ) → g3_verdict since until none num den ≡ none
+unfolding g3_verdict
+g3-none-when-no-event since until num den = refl
+
+gate-none-iff : (b : Bool) (v : Verdict) → (gate b (some v) ≡ none) ↔ (b ≡ true)
+unfolding gate
+gate-none-iff true v = (λ _. refl, λ _. refl)
+gate-none-iff false v = (λ p. absurd (some≢none v p), λ p. absurd (false≢true p))
+
+leb-iff-or : (until e d : ℕ) → (leb until e ≡ true) ↔ ((until ≤ e) ∨₁ (suc d ≡ zero))
+leb-iff-or until e d = ((λ p. ∣ inl ((leb-eq-true_iff until e).0 p) ∣₁), ∥∥₁_rec hlevel (λ s. elim s [ inl p ↦ (leb-eq-true_iff until e).1 p | inr q ↦ absurd omega ]))
+
+-- Khi mẫu số là 0 thì luôn không đo được; khi mẫu số khác 0 thì chỉ khi until ≤ e.
+g3-none-iff : (since until num den e : ℕ) → (g3_verdict since until (some e) num den ≡ none) ↔ ((until ≤ e) ∨₁ (den ≡ zero))
+unfolding g3_verdict
+g3-none-iff since until num zero e = (λ _. ∣ inr refl ∣₁, λ _. refl)
+g3-none-iff since until num (suc d) e = (λ h. (leb-iff-or until e d).0 ((gate-none-iff (leb until e) (judge since e num (suc d))).0 h), λ h. (gate-none-iff (leb until e) (judge since e num (suc d))).1 ((leb-iff-or until e d).1 h))
+
+pub g3-verdict-total-and-exclusive : ((since until num den : ℕ) → g3_verdict since until none num den ≡ none) × ((since until num den e : ℕ) → (g3_verdict since until (some e) num den ≡ none) ↔ ((until ≤ e) ∨₁ (den ≡ zero))) × ((since until e num d : ℕ) → since < until → e < until → (g3_verdict since until (some e) num (suc d) ≡ some ChuaKetLuan) ↔ (since < e)) × ((since until e num d : ℕ) → since < until → e < until → (g3_verdict since until (some e) num (suc d) ≡ some Dat) ↔ ((e ≤ since) × (3 * suc d ≤ 10 * num))) × ((since until e num d : ℕ) → since < until → e < until → (g3_verdict since until (some e) num (suc d) ≡ some ChuaDat) ↔ ((e ≤ since) × (10 * num < 3 * suc d))) × ((since until e d : ℕ) → since < until → e ≤ since → g3_verdict since until (some e) zero (suc d) ≡ some ChuaDat)
+g3-verdict-total-and-exclusive = (g3-none-when-no-event, g3-none-iff, g3-ck-iff, g3-dat-iff, g3-chuadat-iff, (λ since until e d h0 h1. (g3-chuadat-iff since until e zero d h0 (omega)).1 (h1, omega)))
