@@ -65,6 +65,9 @@ services:
       HINDSIGHT_API_RERANKER_PROVIDER: rrf
       # Knowledge banks mặc định dùng embedder local (EmbeddingGemma) -> tắt vì chỉ dùng memory banks.
       HINDSIGHT_API_ENABLE_KB: "false"
+      # Agent và ADE chỉ được đọc qua MCP. ADE cũng lưu qua tool MCP `retain`, nên dòng này chặn cả hai.
+      # Ghi vào Hindsight chỉ qua REST, từ công cụ có kiểm soát: docs/KE_HOACH_TRI_NHO_LAM_VIEC.md.
+      HINDSIGHT_API_MCP_ENABLED_TOOLS: recall,get_bank
     # Cho worker tối đa 60s trả lại task khi dừng (khuyến nghị của Hindsight).
     stop_grace_period: 75s
     networks:
