@@ -90,7 +90,7 @@ kỳ bằng systemd user timer, không cần hook trong từng repo công ty.
 lại init luôn cập nhật cả thay đổi chưa commit, vì dấu vết chỉ theo dõi
 commit). Bước đặt tên cụm (`graphify label`) giữ **cùng khoá host** với
 graph-refresh (chờ tối đa 10 phút) để không ghi đua với timer/update.
-Script cũng tạo `.graphifyignore` từ `graphifyignore.template` nếu dự án chưa
+Script cũng tạo `.graphifyignore` từ `templates/graphifyignore` nếu dự án chưa
 có — loại `.artifacts/`, `.paseo/`, `.gstack/`, `.claude/`, `.agents/`,
 `graphify-out/` khỏi đồ thị.
 
