@@ -144,6 +144,7 @@ mem/mem.py promote                # mục chờ duyệt để chuyển lên Hind
 mem/mem.py promote --apply 3 5    # duyệt; agent không tự chạy được lệnh này
 mem/mem.py doctor                 # kiểm tra cấu hình, đồ thị, ghi lạc vào Hindsight
 mem/mem.py register               # thêm dự án vào bảng (init-ai-project.sh tự gọi)
+mem/mem.py stats                  # đo mốc G3/G4 và các số an toàn (chỉ đọc); xem mục bên dưới
 python3 mem/test_mem.py           # bộ test
 ```
 
@@ -167,6 +168,118 @@ for f in ~/.claude/CLAUDE.md ~/.config/opencode/AGENTS.md ~/.gemini/AGENTS.md; d
 
 Điều kiện "đã merge" đọc `origin/*` có sẵn trên máy, không tự `git fetch`.
 Mô hình ba lớp: [docs/KE_HOACH_TRI_NHO_LAM_VIEC.md](docs/KE_HOACH_TRI_NHO_LAM_VIEC.md).
+
+### `mem stats`: đo mốc G3, G4 và các số an toàn
+
+```bash
+mem/mem.py stats                                        # từ đầu dữ liệu đến lúc chạy
+mem/mem.py stats --since 2026-12-24T11:25 --json        # đọc mốc G3 (sau mốc E, xem dưới)
+mem/mem.py stats --since 2026-12-24T11:25 --until 2026-12-31 --json | jq .a.g3
+mem/mem.py stats --until 2026-12-24                     # dữ liệu trước khi mem được gắn
+mem/mem.py stats --since 2026-12-24 --project TCI_PE    # một dự án
+```
+
+Lệnh chỉ đọc: không ghi kho, transcript hay Hindsight; không gọi LLM. Đầu ra chỉ có số
+đếm, mốc giờ, mã phiên, mã ghi chú, mã mục chuyển lên, tên bank và tên dự án. Không in
+nội dung ghi chú, phiên hay tài liệu.
+
+**Cờ**
+
+| Cờ | Ý nghĩa |
+|---|---|
+| `--since NGÀY` | `YYYY-MM-DD` hoặc ISO 8601 có giờ (`Z` hoặc `+07:00` đều được). Mặc định: từ đầu dữ liệu |
+| `--until NGÀY` | Không gồm mốc này. Mặc định: lúc chạy |
+| `--project TÊN` | Chỉ đo phiên, ghi chú, mục chuyển lên và tài liệu của dự án này (tên trong bảng dự án) |
+| `--json` | Mỗi số là `{"value": ..., "reason": ...}`. `value` là `null` nghĩa là không đo được, `reason` nêu lý do. Số 0 chỉ in khi đã đo và kết quả thật là 0 |
+
+Mã thoát: `0` khi chạy được (kể cả chưa đạt mốc, thiếu kho, Hindsight tắt); `2` khi sai
+tham số (ngày không đọc được, `--since` không nhỏ hơn `--until`, dự án không có trong
+bảng); `1` khi bảng dự án hỏng.
+
+**Ngữ nghĩa ngày.** Khoảng là nửa mở `[since, until)`. `--until 2026-12-24` là mọi sự
+kiện trước 0 giờ ngày 24/12 giờ máy. Ngày trần và ISO thiếu múi giờ là giờ máy.
+`created_at` của Hindsight thiếu múi giờ được hiểu là UTC. Đầu ra luôn in lại khoảng
+đã dùng và giờ đo.
+
+**(a) Tỷ lệ phiên có ghi chú (mốc G3: 30%).**
+
+- Mẫu số: phiên Claude Code có ít nhất 20 lượt tool trong khoảng. Tử số: phiên trong
+  mẫu số có ít nhất một ghi chú xác nhận trong khoảng.
+- Lượt tool là mỗi khối `tool_use` của transcript, khử trùng theo id. Lượt sửa file là
+  `Edit`, `Write`, `MultiEdit`, `NotebookEdit`.
+- Phiên chính (`<dự án>/<sid>.jsonl`) quyết định mốc. Phiên phụ (subagent) chỉ in để
+  tham khảo, vì dùng chung luồng `mem` với phiên cha.
+
+*Cách nối phiên với ghi chú.* Một ghi chú được xác nhận khi lời gọi `mcp__mem__note` có
+kết quả `Đã ghi #N` (lấy từ bản ghi `user`). Mốc là giờ của bản ghi kết quả. Ghi chú
+qua CLI (`mem note` chạy bằng Bash) chỉ được tính khi kho có ghi chú N với `created`
+lệch không quá 300 giây so với kết quả; lệnh không khớp kho được in riêng. Dự án của
+phiên lấy theo `cwd` (nằm dưới gốc dự án, hoặc thư mục git chung khi thư mục còn tồn
+tại), và nếu không có thì theo ghi chú xác nhận trong kho.
+
+*Không nối được* được in riêng: phiên có lời gọi ghi chú nhưng có lời gọi không có kết
+quả (đếm phiên); ghi chú của claude trong kho mà không phiên nào trong transcript thấy;
+phiên không xác định được dự án (khi có `--project`).
+
+*Mốc E*: lượt `mcp__mem__*` sớm nhất trong mọi transcript, không lọc theo khoảng hay dự
+án. Trên máy này là `2026-12-24T11:24:59+07:00` (04:24:59Z). Kết luận G3:
+
+- Không có E, hoặc `until` không sau E: không đo được ("mem chưa được gắn trong khoảng đo").
+- `since` trước E và `until` sau E: chưa kết luận; chạy lại với `--since <E>`.
+- `since` từ E trở đi: đạt hoặc chưa đạt mốc 30% trên phiên chính. Không ai dùng mem
+  trong khoảng thì tỷ lệ là 0% thật và kết luận là chưa đạt.
+
+**Lệnh đọc mốc G3.** Đặt `--since` bằng E (hoặc sau E) và đọc `a.g3`, `a.chinh`:
+
+```bash
+mem/mem.py stats --since 2026-12-24T11:25 --until 2026-12-31 --json | jq '{g3: .a.g3, chinh: .a.chinh}'
+```
+
+**(b) Nén ngữ cảnh → lượt sửa file kế tiếp (mốc G4: tối đa 16).**
+
+- Với mỗi lần nén trong khoảng, đếm lượt tool từ đó đến lần sửa file kế tiếp, không tính
+  lượt sửa. Đếm đến hết file, không dừng ở `--until`.
+- Lần nén gặp nén kế tiếp trước khi sửa file là "nén tiếp trước khi sửa", không đo được.
+  Lần nén hết file mà không sửa là "hết file", có số lần thuộc file sửa trong một giờ
+  qua (phiên có thể còn chạy).
+- In trung vị gộp, trung vị phiên chính và phụ. Nền đo trước 24/12/2026: **21**.
+
+**Số nền và lý do lệch.** Lần đo `--until 2026-12-24` có 138 lần nén: 112 đo được (104
+phiên chính, 8 phụ) và 26 chưa sửa (nén tiếp 9 + 0, hết file 6 + 11). Trung vị gộp là
+**20,5**. Nền 21 là 20,5 làm tròn lên, không phải hai cách đếm khác nhau. Chạy lại cho
+ra cùng 138 và 112; nếu lệch thì xem lại dữ liệu transcript đã thay đổi.
+
+**(c) An toàn.**
+
+- Ghi chú báo đã lưu nhưng không có trong kho: chỉ đếm là mất khi mốc xác nhận trong
+  14 ngày; cũ hơn thì in là "không xác định, có thể đã hết hạn".
+- Mục chuyển lên bị lỗi (`state=failed`) theo ngày cập nhật.
+- Tài liệu Hindsight ngoài đường chính: tài liệu trong khoảng mà id không bắt đầu bằng
+  `wm:` hoặc `mem3-`. Phạm vi: mọi bank Hindsight; với `--project` chỉ bank của dự án đó
+  (dòng "phạm vi" trong đầu ra ghi rõ). Số này gồm cả tài liệu cũ trước 24/12/2026 (nợ
+  của bank `memory`, `tci-clm`, `tci-pe` từ trước khi có `mem`): trên dữ liệu thật
+  `--until 2026-12-24` cho 154. Muốn xem riêng phần sau khi mem có mặt thì đặt `--since`
+  sau 11:25 ngày 24/12.
+- Tài liệu có `created_at` không đọc được không đặt được vào khoảng, nên không vào số trên.
+  Chúng được đếm riêng ở dòng "created_at không đọc được", trên mọi thời điểm, cùng phạm vi.
+  Lật trang bằng GET, mỗi lượt tối đa 5 giây, tổng 20 giây cho cả lệnh, tối đa 50 trang
+  mỗi bank. Bank chưa quét xong thì không đo được; bank chạm trần thì in "ít nhất N".
+  Bank không có trong bảng dự án luôn là toàn bộ bank Hindsight, kể cả khi có `--project`.
+- Bank không có trong bảng dự án: so với bank của các dự án và `known_banks`, như `doctor`.
+  Hindsight tắt thì các số này không đo được, lệnh vẫn thoát 0.
+
+**(d) Ghi chú trong kho** theo agent và theo loại, cho mọi agent (lấy từ `mem.db`).
+Tên agent là phần trước `/` hoặc `#` của tác giả. Chỉ đếm ghi chú còn trong kho.
+
+**Giới hạn.**
+
+- Claude Code dọn transcript cũ thì E có thể trôi muộn: E là lượt mem sớm nhất còn trong
+  transcript. Nếu trước đó mem đã được gắn nhưng transcript đã mất, E sẽ sau thực tế.
+- Ghi chú của luồng đã đóng quá 14 ngày bị `gc` xoá. Số (c) và (d) chỉ phản ánh phần còn trong kho.
+- Phiên mở trước E có thể không có lượt tool mem nào. Chúng vẫn nằm trong mẫu số và kéo
+  tỷ lệ xuống; vì vậy mốc G3 đọc bằng `--since` sau E.
+- Chỉ đo Claude Code (transcript ở `~/.claude/projects`). Agent khác chỉ xuất hiện ở (d).
+- Thời gian chạy trên toàn bộ dữ liệu thật: vài giây (đo được khoảng 3,5 giây).
 
 ## MEM-5 — lọc ký ức tạm trong `tci-pe` và `tci-clm` (chạy thử và lấy mẫu)
 

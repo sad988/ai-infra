@@ -1,0 +1,50 @@
+{
+  "testCommand": [
+    "npx",
+    "vitest",
+    "run",
+    "tests/formal"
+  ],
+  "properties": {
+    "FP-1": {
+      "codeRefs": [
+        "mem/mem.py#compaction_gaps"
+      ],
+      "propertyTests": [
+        "tests/formal/mem-stats.test.ts > FP-1 compaction-partition-total"
+      ]
+    },
+    "FP-2": {
+      "codeRefs": [
+        "mem/mem.py#compaction_gaps"
+      ],
+      "propertyTests": [
+        "tests/formal/mem-stats.test.ts > FP-2 gap-counts-nonedit-tools-before-first-edit"
+      ]
+    },
+    "FP-4": {
+      "codeRefs": [
+        "mem/mem.py#note_rate"
+      ],
+      "propertyTests": [
+        "tests/formal/mem-stats.test.ts > FP-4 note-rate-threshold-and-bounds"
+      ]
+    },
+    "FP-5": {
+      "codeRefs": [
+        "mem/mem.py#median"
+      ],
+      "propertyTests": [
+        "tests/formal/mem-stats.test.ts > FP-5 median-is-sorted-middle"
+      ]
+    },
+    "FP-6": {
+      "codeRefs": [
+        "mem/mem.py#g3_verdict"
+      ],
+      "propertyTests": [
+        "tests/formal/mem-stats.test.ts > FP-6 g3-verdict-total-and-exclusive"
+      ]
+    }
+  }
+}

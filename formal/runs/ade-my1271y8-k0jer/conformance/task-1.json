@@ -1,0 +1,40 @@
+{
+  "testCommand": [
+    "npx",
+    "vitest",
+    "run",
+    "tests/formal"
+  ],
+  "properties": {
+    "FP-1": {
+      "codeRefs": [
+        "memory-prune/plan.mjs#planAction",
+        "memory-prune/classify.mjs#classifyMemory"
+      ],
+      "propertyTests": [
+        "tests/formal/mem5-fp.test.mjs > FP-1 planAction: isInval ⇔ fact ∧ ¬giu ∧ (tatKe ∨ ok ∧ (tam ∨ tat))",
+        "tests/formal/mem5-fp.test.mjs > FP-1 planAction: nodec ∧ nhãn bền/không chắc ⇒ không invalidate",
+        "tests/formal/mem5-fp.test.mjs > FP-1 kế hoạch ngẫu nhiên: fact bị tắt (trừ tat-ke) đều có mọi observation phụ thuộc là tam; không tat-ke ⇒ không observation không-tam bị cắt"
+      ]
+    },
+    "FP-5": {
+      "codeRefs": [
+        "memory-prune/hindsight-memories.mjs#assertPrunableBank",
+        "memory-prune.mjs#main"
+      ],
+      "propertyTests": [
+        "tests/formal/mem5-fp.test.mjs > FP-5 mọi bank được phép: dãy request chạy thử và lấy mẫu chỉ có GET",
+        "tests/formal/mem5-fp.test.mjs > FP-5 bank ngoài tập cho 0 request, lệnh trả mã 2"
+      ]
+    },
+    "FP-6": {
+      "codeRefs": [
+        "memory-prune/report.mjs#estimateRemainingRatio"
+      ],
+      "propertyTests": [
+        "tests/formal/mem5-fp.test.mjs > FP-6 (t − r)·n ≤ t·(n − r) với r ≤ t ≤ n, r < n",
+        "tests/formal/mem5-fp.test.mjs > FP-6 estimateRemainingRatio không vượt tỷ lệ gốc t/n khi bỏ r tạm (r ≤ t ≤ n, r < n)"
+      ]
+    }
+  }
+}

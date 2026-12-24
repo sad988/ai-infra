@@ -1,60 +1,57 @@
 {
-  "testCommand": [
-    "npx",
-    "vitest",
-    "run",
-    "tests/formal"
-  ],
-  "properties": {
-    "FP-2": {
-      "codeRefs": [
-        "memory-prune/apply.mjs#runApply",
-        "memory-prune/apply.mjs#runTargets",
-        "memory-prune/apply.mjs#verifyPlanForApply",
-        "memory-prune/apply.mjs#preflightPlan"
-      ],
-      "propertyTests": [
-        "tests/formal/mem5-fp.test.mjs > FP-2 drift-stops-before-write (kiểm tra lại trước PATCH) > FP-2 không có tiêm thay đổi: mọi mục nhận đúng một PATCH",
-        "tests/formal/mem5-fp.test.mjs > FP-2 drift-stops-before-write (kiểm tra lại trước PATCH) > FP-2 đổi nội dung mục d giữa chừng: chỉ các mục < d nhận PATCH; mục d và sau không đổi",
-        "tests/formal/mem5-fp.test.mjs > FP-2 drift-stops-before-write (kiểm tra lại trước PATCH) > FP-2 kiểm tra trước đã không khớp (sửa nội dung trước khi chạy): 0 PATCH",
-        "tests/formal/mem5-fp.test.mjs > FP-2 drift-stops-before-write (kiểm tra lại trước PATCH) > FP-2 kế hoạch bị sửa: 0 PATCH, 0 request"
-      ]
+  "task": "graph-refresh-status-timer",
+  "description": "Property/conformance tests FP-1..FP-5 cho graph-refresh.sh phần status/restore/timer. Mỗi FP gồm kiểm tra thuộc tính trên code thật (helper bash tests/formal/fpN-*.sh) cộng kiểm chứng mức hệ thống (status/restore/update thật với docker+systemctl giả, tests/test-08-status.sh, tests/test-09-restore.sh, tests/test-05-runtime.sh).",
+  "testCommand": ["npx", "vitest", "run", "tests/formal"],
+  "properties": [
+    {
+      "id": "FP-1",
+      "name": "accepted-shrink-is-bounded",
+      "theorem": "Quyết định chấp nhận/từ chối bản dựng là hàm thuần của (old_nodes, new_nodes, shrink_pct, dep_warning, accept_shrink): chấp nhận iff graph hợp lệ, không dep-warning, và mức giảm node <= ngưỡng GRAPH_SHRINK_MAX_PCT (hoặc override --accept-shrink chỉ đi kèm --project); dep-warning và graph không hợp lệ luôn bị từ chối — nên bản được chấp nhận không bao giờ 'teo' quá ngưỡng.",
+      "symbol": "decide_build, build_is_shrink_refusal, finish_build",
+      "test": "tests/formal/fp1-decide-build.sh",
+      "systemEvidence": ["tests/test-03-build.sh", "tests/test-04-transaction.sh", "tests/test-05-runtime.sh"]
     },
-    "FP-3": {
-      "codeRefs": [
-        "memory-prune/apply.mjs#runTargets",
-        "memory-prune/apply.mjs#runApply",
-        "memory-prune/journal.mjs#openJournal"
-      ],
-      "propertyTests": [
-        "tests/formal/mem5-fp.test.mjs > FP-3 crash-resume-converges (ngắt tại mọi điểm, chạy lại) > FP-3 ngắt tại bước k bất kỳ rồi chạy lại: trạng thái cuối bằng chạy trọn; mỗi mục tối đa một PATCH hiệu lực; lần ba không PATCH",
-        "tests/formal/mem5-fp.test.mjs > FP-3 crash-resume-converges (ngắt tại mọi điểm, chạy lại) > FP-3 lỗi mạng hoặc 5xx tại một mục rồi chạy lại: trạng thái cuối bằng chạy trọn"
-      ]
+    {
+      "id": "FP-2",
+      "name": "crash-recovery-old-or-accepted",
+      "theorem": "Dấu vết dự án ổn định khi không đổi và nhạy đúng với HEAD repo gốc/lồng/submodule, unborn->commit, .graphifyignore, .git hỏng; sau khi bị giết ở mọi điểm dừng, update chạy lại luôn kết thúc nhất quán: hoặc bản cũ được khôi phục nguyên vẹn hoặc bản mới được chấp nhận — không trạng thái nửa vời.",
+      "symbol": "project_fingerprint, repo_head, needs_build, build_project, finish_build, recover_inflight, clear_build_state",
+      "test": "tests/formal/fp2-fingerprint.sh",
+      "systemEvidence": ["tests/test-03-build.sh", "tests/test-04-transaction.sh", "tests/test-06-robustness.sh"]
     },
-    "FP-4": {
-      "codeRefs": [
-        "memory-prune/restore.mjs#runRestore",
-        "memory-prune/restore.mjs#classifyForRestore",
-        "memory-prune/restore.mjs#journalScope",
-        "memory-prune/apply.mjs#runApply"
-      ],
-      "propertyTests": [
-        "tests/formal/mem5-fp.test.mjs > FP-4 restore-inverts-apply-and-matches-reason > FP-4 áp dụng rồi khôi phục cả đợt từ trạng thái sạch: trả về đúng valid ban đầu; khôi phục lần hai không PATCH",
-        "tests/formal/mem5-fp.test.mjs > FP-4 restore-inverts-apply-and-matches-reason > FP-4 trạng thái hỗn hợp: chỉ mục của nhật ký đang tắt bởi đợt được về valid; mục khác và mục ngoài nhật ký giữ nguyên; khôi phục lần hai không đổi gì",
-        "tests/formal/mem5-fp.test.mjs > FP-4 restore-inverts-apply-and-matches-reason > FP-4 mọi PATCH khôi phục có reason là mã khôi phục của đúng đợt, và state valid"
-      ]
+    {
+      "id": "FP-3",
+      "name": "recovery-idempotent",
+      "theorem": "Bộ lọc .graphifyignore tuân ngữ nghĩa gitignore; recover_inflight là luỹ đẳng: chạy lặp từ mọi trạng thái cho cùng kết quả — thành công thì không còn inflight/pending, thất bại thì giữ nguyên để thử lại; restore cũng kiểm tra lại prev SAU khi lấy khoá nên prev bị xoá/ thay trong lúc --wait chờ không gây mất graphify-out.",
+      "symbol": "ignored_paths, project_fingerprint, recover_inflight, prev_is_valid, replace_graphify_out",
+      "test": "tests/formal/fp3-ignore-filter.sh",
+      "systemEvidence": ["tests/test-08-status.sh", "tests/test-09-restore.sh"]
     },
-    "FP-5": {
-      "codeRefs": [
-        "memory-prune/hindsight-memories.mjs#createMemoryWriter",
-        "memory-prune/hindsight-memories.mjs#assertPrunableBank",
-        "memory-prune/apply.mjs#runApply"
-      ],
-      "propertyTests": [
-        "tests/formal/mem5-fp.test.mjs > FP-5 write-boundary (đường áp dụng: PATCH chỉ state/reason, bank được phép) > FP-5 writer: bank được phép chỉ phát PATCH với đúng khoá state/reason",
-        "tests/formal/mem5-fp.test.mjs > FP-5 write-boundary (đường áp dụng: PATCH chỉ state/reason, bank được phép) > FP-5 writer: bank ngoài tập bị từ chối trước mọi request",
-        "tests/formal/mem5-fp.test.mjs > FP-5 write-boundary (đường áp dụng: PATCH chỉ state/reason, bank được phép) > FP-5 đợt áp dụng trọn: mọi request là GET hoặc PATCH, PATCH chỉ có khoá state/reason"
-      ]
+    {
+      "id": "FP-4",
+      "name": "no-lost-change-and-noop",
+      "theorem": "needs_build không bỏ sót thay đổi và không dựng thừa: trả 'cần dựng' khi chưa từng dựng thành công, khi --always, khi dấu vết hiện tại khác fingerprint.txt đã lưu; trả 'không cần' khi dấu vết giống hệt và đã từng thành công — trừ khi lần gần nhất lỗi và cùng dấu vết attempt trong vòng GRAPH_RETRY_HOURS (chờ thử lại). fingerprint.attempt chụp dấu vết TRƯỚC khi dựng nên commit đến giữa lúc dựng vẫn kích hoạt dựng lại ở lần sau.",
+      "symbol": "needs_build, fingerprint.attempt",
+      "test": "tests/formal/fp4-needs-build.sh",
+      "systemEvidence": ["tests/test-09-restore.sh"],
+      "note": "Tính chất ghim của restore (fingerprint.pinned chặn update tới khi code đổi, --always vẫn ép, so pin bỏ qua dòng image) là hành vi mức hệ thống — kiểm chứng trong tests/test-09-restore.sh, không nằm trong phát biểu FP-4."
+    },
+    {
+      "id": "FP-5",
+      "name": "at-most-one-writer",
+      "theorem": "Mọi ghi graphify-out đều đi qua khoá host toàn cục (một graph-refresh tại một thời điểm) cộng khoá dựng trong container được GIỮ suốt lúc khôi phục — 'docker exec' nền 'flock -w W LOCK sh -c \"echo GR_LOCKED; exec cat\"', nhả bằng cách đóng stdin — nên tiến trình flock -w mồ côi cũng phải xếp hàng và không thể ghi đua với khôi phục; container chạy->giữ được khoá, bận->2 (chờ có hạn rồi giữ trạng thái), dừng->1 (khoá host đủ), docker lỗi->2; replace_graphify_out nguyên tử từng file, src không tồn tại -> lỗi chứ không xoá; timer systemd chỉ có một service oneshot.",
+      "symbol": "acquire_lock, container_restore_lock, replace_graphify_out, restore_from_pending, cmd_timer",
+      "test": "tests/formal/fp5-atomic-restore.sh",
+      "systemEvidence": ["tests/test-05-runtime.sh", "tests/test-09-restore.sh"]
     }
-  }
+  ],
+  "tests": [
+    "tests/formal/fp1-decide-build.sh",
+    "tests/formal/fp2-fingerprint.sh",
+    "tests/formal/fp3-ignore-filter.sh",
+    "tests/formal/fp4-needs-build.sh",
+    "tests/formal/fp5-atomic-restore.sh",
+    "tests/test-08-status.sh",
+    "tests/test-09-restore.sh"
+  ]
 }
