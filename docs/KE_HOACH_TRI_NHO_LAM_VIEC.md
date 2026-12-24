@@ -12,8 +12,8 @@ Ngày lập: 24/12/2026. Trạng thái: **đã duyệt; G0 đang theo dõi, G1 �
 
 Bổ sung đã duyệt ngày 24/12/2026, giao ADE:
 
-- **MEM-5:** lọc từng ký ức tạm còn lại của G1 bằng chức năng vô hiệu hoá của Hindsight (khôi phục được). Người dùng duyệt danh sách trước khi áp dụng.
-- **MEM-6:** lệnh `mem stats` để đo mốc của G3 và G4, và `mem doctor` báo đồ thị lệch commit.
+- **MEM-5:** lọc từng ký ức tạm còn lại của G1 bằng chức năng vô hiệu hoá của Hindsight (khôi phục được). Người dùng duyệt danh sách trước khi áp dụng. Đã gộp chiều 24/12. Chạy thử chỉ đọc đề nghị tắt 100 ký ức (kéo theo 156 observation), ước tính còn 30%, **chưa về được 25%**; muốn đạt phải quyết thêm khoảng 130 mục trong nhóm 386 mục không chắc.
+- **MEM-6:** lệnh `mem stats` để đo mốc của G3 và G4, và `mem doctor` báo đồ thị lệch commit. Đã gộp chiều 24/12 (run ade-my18ocya-f131f). Số đầu tiên sau 5 giờ: 13 trên 35 phiên chính có ghi chú (37%); kết luận G3 vẫn chờ đủ 7 ngày.
 
 ## 1. Kết luận
 
