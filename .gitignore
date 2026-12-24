@@ -13,3 +13,6 @@ graphify-out/
 
 # Dependencies của test formal (vitest)
 node_modules/
+
+# Python
+__pycache__/
