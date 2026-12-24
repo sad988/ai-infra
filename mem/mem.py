@@ -829,7 +829,9 @@ def poll(store, registry, wait=0):
 # MCP
 # --------------------------------------------------------------------------- #
 def tool(name, desc, props, required=()):
-    return {"name": name, "description": desc,
+    # Khai báo rõ để agent không hỏi quyền cho thao tác đọc và biết ghi chú không phá gì.
+    hints = {"readOnlyHint": True} if name in ("resume", "recall") else {"destructiveHint": False}
+    return {"name": name, "description": desc, "annotations": hints,
             "inputSchema": {"type": "object", "properties": props, "required": list(required)}}
 
 
@@ -1094,6 +1096,65 @@ def cmd_where(_):
     return 0
 
 
+def cmd_register(a):
+    """Thêm một dự án vào bảng. Không tạo bank: bank chỉ có khi mục đầu tiên được duyệt."""
+    place = Place(a.dir)
+    root = place.root
+    if place.common and os.path.basename(place.common) == ".git":
+        root = os.path.dirname(place.common)  # đang ở worktree thì đăng ký repo chính
+    if place.project:
+        print(f"{place.project['name']} đã có trong bảng (bank {place.project['bank']}), giữ nguyên.")
+        return 0
+    path = registry_path()
+    try:
+        with open(path, encoding="utf-8") as f:
+            reg = json.load(f)
+    except FileNotFoundError:
+        reg = {"hindsight_url": "http://127.0.0.1:8888", "projects": []}
+    except (OSError, ValueError) as e:
+        raise MemError(f"không đọc được bảng dự án {path}: {e}")
+    name = os.path.basename(root)
+    bank = re.sub(r"[^a-z0-9-]+", "-", name.lower()).strip("-")
+    if not bank:
+        raise MemError(f"không đặt được tên bank từ thư mục {root}.")
+    for p in reg["projects"]:
+        if bank == p.get("bank"):
+            raise MemError(f"bank {bank} đang thuộc dự án {p['name']}; thêm tay vào {path} với tên bank khác.")
+    project = {"name": name, "root": root, "bank": bank, "graph": root, "main": {}}
+    unknown = []
+    for repo_dir in nested_repos(root):
+        key = Place(repo_dir, {"projects": [project]}).repo
+        ref = git(repo_dir, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD")
+        if ref:
+            project["main"][key] = ref
+        else:
+            unknown.append(key)
+    reg["projects"].append(project)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(reg, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    os.replace(tmp, path)
+    print(f"Đã thêm {name} vào {path}: bank {bank}")
+    for key, ref in project["main"].items():
+        print(f"  nhánh chính của {key}: {ref}")
+    if unknown:
+        print("  chưa biết nhánh chính của " + ", ".join(unknown) + ": điền tay vào mục main, "
+              "nếu không mỗi lần chuyển lên phải tự xác nhận đã merge.")
+    return 0
+
+
+def nested_repos(root, depth=3):
+    """Repo gốc và các repo con (submodule hoặc repo lồng) tới độ sâu cho trước."""
+    for here, dirs, files in os.walk(root):
+        level = 0 if here == root else os.path.relpath(here, root).count(os.sep) + 1
+        if ".git" in dirs or ".git" in files:
+            yield here
+        dirs[:] = [] if level >= depth else sorted(
+            d for d in dirs if d != "node_modules" and not d.startswith("."))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="mem", description="Trí nhớ làm việc cho agent")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1119,12 +1180,14 @@ def main(argv=None):
     p.add_argument("--wait", type=int, default=90, help="giây chờ Hindsight xử lý")
     sub.add_parser("doctor", help="kiểm tra cấu hình và dữ liệu")
     sub.add_parser("where", help="in dự án và luồng việc của thư mục hiện tại")
+    p = sub.add_parser("register", help="thêm dự án vào bảng dự án → bank")
+    p.add_argument("dir", nargs="?", help="thư mục dự án (mặc định: thư mục hiện tại)")
     sub.add_parser("gc", help="dọn hết hạn và sao lưu ngay")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "serve":
             serve(sys.stdin, sys.stdout)
-        elif a.cmd in ("promote", "doctor", "where"):
+        elif a.cmd in ("promote", "doctor", "where", "register"):
             return globals()["cmd_" + a.cmd](a)
         elif a.cmd == "gc":
             with Store() as store:

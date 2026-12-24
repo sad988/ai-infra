@@ -158,6 +158,48 @@ class Projects(Base):
         self.assertEqual(r.returncode, 0, r.stderr)
 
 
+    def test_dang_ky_du_an(self):
+        def reg(*args):
+            return subprocess.run([MEM, "register", *args], capture_output=True, text=True)
+
+        def table():
+            with open(self.env["MEM_REGISTRY"], encoding="utf-8") as f:
+                return json.load(f)
+        before = table()
+        self.assertIn("đã có", reg(self.sub).stdout)
+        self.assertEqual(table(), before)
+        # Dự án mới có submodule và một repo lồng không có remote; đăng ký từ worktree của nó.
+        new = f"{self.t}/Dự_Án.Mới"
+        sh(self.t, "clone", "-q", "--recurse-submodules", "-b", "main", "up/root.git", new)
+        sh(new, "remote", "set-head", "origin", "main")
+        sh(f"{new}/src/api", "remote", "set-head", "origin", "develop")
+        sh(new, "init", "-q", "libs/le")
+        os.makedirs(f"{new}/node_modules/x")
+        sh(new, "init", "-q", "node_modules/x")
+        sh(new, "worktree", "add", "-q", f"{self.t}/wt/moi", "-b", "w3")
+        r = reg(f"{self.t}/wt/moi")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("chưa biết nhánh chính của libs/le", r.stdout)
+        after = table()
+        self.assertEqual(after["projects"][:-1], before["projects"])
+        self.assertEqual(after["projects"][-1], {
+            "name": "Dự_Án.Mới", "root": new, "bank": "d-n-m-i", "graph": new,
+            "main": {".": "origin/main", "api": "origin/develop"}})
+        self.assertEqual(mem.Place(f"{self.t}/wt/moi").project["bank"], "d-n-m-i")
+        # Trùng bank với dự án khác thì từ chối và không đổi bảng.
+        os.makedirs(f"{self.t}/khac/X")
+        r = reg(f"{self.t}/khac/X")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("đang thuộc dự án Pcon", r.stderr)
+        self.assertEqual(table(), after)
+
+    def test_dang_ky_khi_chua_co_bang(self):
+        os.environ["MEM_REGISTRY"] = f"{self.t}/moi/projects.json"
+        r = subprocess.run([MEM, "register", self.root], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(mem.Place(self.sub).project["bank"], "p")
+
+
 class Identities(Base):
     A, B = "11111111-aaaa", "22222222-bbbb"
 
@@ -475,6 +517,8 @@ class Protocol(Base):
         self.assertEqual(by[0]["result"]["protocolVersion"], "2025-03-26")
         self.assertLess(len(json.dumps(by[1]["result"], ensure_ascii=False).encode()), 4096)
         self.assertEqual([t["name"] for t in by[1]["result"]["tools"]], ["resume", "note", "close", "recall"])
+        self.assertEqual([t["name"] for t in by[1]["result"]["tools"] if t["annotations"].get("readOnlyHint")],
+                         ["resume", "recall"])
         self.assertIn("Việc é", by[3]["result"]["content"][0]["text"])
         for i, bad in ((2, False), (3, False), (4, True), (5, True), (7, True)):
             self.assertEqual(by[i]["result"]["isError"], bad, by[i])

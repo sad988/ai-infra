@@ -143,7 +143,26 @@ mem/mem.py resume                 # khối tóm tắt, tối đa 2 KB
 mem/mem.py promote                # mục chờ duyệt để chuyển lên Hindsight
 mem/mem.py promote --apply 3 5    # duyệt; agent không tự chạy được lệnh này
 mem/mem.py doctor                 # kiểm tra cấu hình, đồ thị, ghi lạc vào Hindsight
+mem/mem.py register               # thêm dự án vào bảng (init-ai-project.sh tự gọi)
 python3 mem/test_mem.py           # bộ test
+```
+
+Đăng ký một lần ở mức người dùng cho cả bốn agent (gỡ bằng `mcp remove mem`):
+
+```bash
+M=~/.local/bin/mem                # symlink tới mem/mem.py
+claude mcp add --scope user mem -- $M serve
+opencode mcp add --global mem -- $M serve
+agy mcp add mem $M serve
+devin mcp add -s user mem -- $M serve
+```
+
+Luật tra cứu chung nằm ở `templates/luat-tra-cuu.md`. Sửa file đó rồi chép đè cả
+ba bản để bốn agent luôn đọc cùng một nội dung:
+
+```bash
+for f in ~/.claude/CLAUDE.md ~/.config/opencode/AGENTS.md ~/.gemini/AGENTS.md; do
+  cp templates/luat-tra-cuu.md "$f"; done
 ```
 
 Điều kiện "đã merge" đọc `origin/*` có sẵn trên máy, không tự `git fetch`.

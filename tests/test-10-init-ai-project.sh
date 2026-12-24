@@ -23,6 +23,9 @@ T="$(mktemp -d "${TMPDIR:-/tmp}/init-test.XXXXXX")"
 cleanup() { chmod -R u+rwx "$T" 2>/dev/null; rm -rf "$T"; }
 trap cleanup EXIT
 
+# Bảng dự án và kho ghi chú giả: init gọi mem.py thật, không được đụng bảng thật.
+export MEM_REGISTRY="$T/mem/projects.json" MEM_DB="$T/mem/mem.db"
+
 # ---------------------------------------------------------------------------
 # setup_infra: dựng "bản sao hạ tầng" trong $T/infra — init-ai-project.sh copy
 # sang đó nên INFRA_DIR trỏ vào bản sao, không đụng repo thật.
@@ -42,7 +45,8 @@ setup_infra() {
     export GRAPHIFY_MOCK_SCENARIO=ok   # cho mockbin/docker của task-1 nếu có sau merge
     : > "$GR_STUB_LOG"; : > "$GRAPH_MOCK_LOG"
 
-    mkdir -p "$INFRA/templates" "$WS"
+    mkdir -p "$INFRA/templates" "$INFRA/mem" "$WS"
+    cp "$REPO_ROOT/mem/mem.py" "$INFRA/mem/mem.py"
     cp "$INIT_SRC" "$INFRA/init-ai-project.sh"
     cp "$TMPL_SRC" "$INFRA/templates/graphifyignore"
     printf 'services: {}\n' > "$INFRA/docker-compose.yaml"
@@ -126,6 +130,10 @@ check "init thoát mã 0" '[ "$RC" = 0 ]'
 check ".graphifyignore tạo ra, giống hệt template" 'cmp -s "$PROJ/.graphifyignore" "$TMPL_SRC"'
 check "opencode.json được tạo" '[ -f "$PROJ/opencode.json" ]'
 check "AGENTS.md có hướng dẫn graph-refresh.sh status" 'grep -q "graph-refresh.sh status" "$PROJ/AGENTS.md"'
+check "AGENTS.md dùng đường dẫn thật trên máy" 'grep -qF "\`$PROJ\`" "$PROJ/AGENTS.md" && ! grep -q "/workspace" "$PROJ/AGENTS.md"'
+check "AGENTS.md, opencode.json không còn hindsight/retain" '! grep -qiE "hindsight|retain" "$PROJ/AGENTS.md" "$PROJ/opencode.json"'
+check "opencode.json hợp lệ, chỉ có graphify" '[ "$(jq -c ".mcp.servers|keys" "$PROJ/opencode.json")" = "[\"graphify\"]" ]'
+check "dự án được ghi vào bảng với bank demo" '[ "$(jq -r ".projects[]|select(.root==\"$PROJ\").bank" "$MEM_REGISTRY")" = demo ]'
 check ".gitignore có graphify-out/" 'grep -qx "graphify-out/" "$PROJ/.gitignore"'
 check "update được gọi đúng tham số" 'grep -qF "graph-refresh update --project $PROJ --create --wait --always" "$GR_STUB_LOG"'
 UPD=$(LINE "graph-refresh update"); UPC=$(LINE "compose.* up -d"); LBL=$(LINE "graphify label")
@@ -226,7 +234,8 @@ unset GR_STUB_SKIP
 echo "=== Test 9: thiếu graph-refresh.sh -> die rõ ràng ==="
 INFRA8="$T/infra8"
 WS="$T/ws-infra8"; GRAPH_MOCK_LOG="$T/docker-infra8.log"; export WS GRAPH_MOCK_LOG
-mkdir -p "$INFRA8/templates" "$WS" "$T/bin-infra8"
+mkdir -p "$INFRA8/templates" "$INFRA8/mem" "$WS" "$T/bin-infra8"
+cp "$REPO_ROOT/mem/mem.py" "$INFRA8/mem/mem.py"
 cp "$INIT_SRC" "$INFRA8/init-ai-project.sh"; cp "$TMPL_SRC" "$INFRA8/templates/graphifyignore"
 printf 'services: {}\n' > "$INFRA8/docker-compose.yaml"
 printf 'WORKSPACE_DIR=%s\nGEMINI_API_KEY=x\n' "$WS" > "$INFRA8/.env"

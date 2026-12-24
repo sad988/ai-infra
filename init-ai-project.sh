@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Khởi tạo cấu hình AI Agent (Hindsight + Graphify + OpenCode) cho dự án ở thư mục hiện tại.
+# Khởi tạo cấu hình AI Agent (Graphify + mem + OpenCode) cho dự án ở thư mục hiện tại.
+# Luật tra cứu và hai server MCP `mem`, `graphify` đăng ký một lần ở mức người dùng (xem README);
+# script này chỉ lo phần riêng của dự án: bảng dự án → bank, opencode.json, AGENTS.md, đồ thị.
 # Dùng:  cd ~/projects/<du-an> && ~/ai-infra/init-ai-project.sh
 # Chạy lại bất cứ lúc nào: file đã có thì giữ nguyên, đồ thị Graphify được cập nhật lại.
 set -euo pipefail
@@ -43,14 +45,10 @@ case "$PROJECT_DIR" in
 esac
 CONTAINER_PROJECT_DIR="/workspace/$REL_PATH"
 
-# bank_id của Hindsight: tên dự án viết thường, ký tự lạ -> dấu gạch ngang (TCI_PE -> tci-pe)
 RAW_NAME="$(basename "$PROJECT_DIR")"
-PROJECT_SLUG="$(printf '%s' "$RAW_NAME" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9-]+/-/g; s/^-+|-+$//g')"
-[ -n "$PROJECT_SLUG" ] || die "Không tạo được bank_id hợp lệ từ tên thư mục '$RAW_NAME'."
 
-echo "🚀 Đang khởi tạo cấu hình AI Agent (Hindsight + Graphify) cho dự án: $RAW_NAME"
+echo "🚀 Đang khởi tạo cấu hình AI Agent cho dự án: $RAW_NAME"
 echo "📁 Thư mục gốc: $PROJECT_DIR  (trong container: $CONTAINER_PROJECT_DIR)"
-echo "🔑 Hindsight Bank ID: $PROJECT_SLUG"
 echo "---------------------------------------------------"
 
 # --- 2. Bật cụm dịch vụ nền (idempotent; đã chạy thì gần như tức thì) ---
@@ -62,9 +60,15 @@ if ! dc up -d --wait --wait-timeout 300; then
     die "Cụm dịch vụ nền không lên được."
 fi
 
-# --- 3. Tạo opencode.json nếu chưa có ---
-# Dùng 127.0.0.1 để OpenCode chạy trên host kết nối được; trong sandbox, service mcp-loopback
-# (docker-compose.yaml) chuyển tiếp hai cổng này tới hindsight-api và graphify-mcp.
+# --- 3. Ghi dự án vào bảng dự án → bank (~/.config/mem/projects.json) ---
+# Bảng này là nguồn duy nhất cho tên bank và nhánh chính; mem và ADE đều đọc nó.
+# Đã có trong bảng thì giữ nguyên.
+"$INFRA_DIR/mem/mem.py" register "$PROJECT_DIR" || die "Không ghi được dự án vào bảng của mem."
+
+# --- 4. Tạo opencode.json và AGENTS.md nếu chưa có ---
+# opencode.json chỉ cần graphify cho OpenCode trong sandbox (không đọc cấu hình mức người dùng).
+# Dùng 127.0.0.1: trên host gọi thẳng, trong sandbox thì service mcp-loopback chuyển tiếp.
+# Hindsight không có ở đây: agent đọc trí nhớ lâu dài qua tool `recall` của mem.
 if [ -f "$PROJECT_DIR/opencode.json" ]; then
     echo "⚠️  Đã có sẵn opencode.json, bỏ qua bước tạo mới."
 else
@@ -74,11 +78,6 @@ else
   "model": "${OPENCODE_MODEL}",
   "mcp": {
     "servers": {
-      "hindsight": {
-        "type": "remote",
-        "url": "http://127.0.0.1:8888/mcp/${PROJECT_SLUG}/",
-        "oauth": false
-      },
       "graphify": {
         "type": "remote",
         "url": "http://127.0.0.1:8889/mcp",
@@ -88,18 +87,16 @@ else
   }
 }
 EOF
-    echo "✅ Đã tạo opencode.json (trỏ tới bank: $PROJECT_SLUG)"
+    echo "✅ Đã tạo opencode.json"
 fi
 
-# --- 4. Tạo AGENTS.md nếu chưa có ---
 if [ -f "$PROJECT_DIR/AGENTS.md" ]; then
     echo "⚠️  Đã có sẵn AGENTS.md, bỏ qua bước tạo mới."
 else
     cat > "$PROJECT_DIR/AGENTS.md" <<EOF
-# Quy tắc làm việc với MCP cho dự án ${RAW_NAME}
-1. **Khi bắt đầu nhiệm vụ mới:** Luôn gọi \`recall\` của \`hindsight\` trước để kiểm tra các quyết định kiến trúc, bug cũ và quy ước của dự án này.
-2. **Khi tìm kiếm code/luồng gọi hàm:** Ưu tiên dùng các tool của \`graphify\` (\`query_graph\`, \`get_node\`, \`get_neighbors\`, \`shortest_path\`, \`god_nodes\`, \`affected\`...) thay vì quét toàn bộ thư mục. Server Graphify dùng chung cho nhiều dự án nên **luôn truyền \`project_path="${CONTAINER_PROJECT_DIR}"\`** (đồ thị nằm ở \`${CONTAINER_PROJECT_DIR}/graphify-out/graph.json\`). Nếu kết quả có vẻ cũ so với code, báo NGƯỜI DÙNG chạy trên máy host (agent trong container không thấy thư mục ai-infra): \`graph-refresh.sh status\` để xem repo nào lệch HEAD; nếu đồ thị cũ thì chạy \`graph-refresh.sh update --project <thư mục dự án>\`, hoặc chạy lại \`init-ai-project.sh\`.
-3. **Khi hoàn thành tính năng hoặc sửa xong bug quan trọng:** Gọi \`retain\` vào \`hindsight\` để lưu lại nguyên nhân lỗi, giải pháp hoặc quy ước mới cho các phiên làm việc sau.
+# Quy tắc MCP (${RAW_NAME})
+
+Tra cứu và ghi nhớ theo luật chung của máy (\`mem\`, \`graphify\`). \`project_path\` của dự án này: \`${PROJECT_DIR}\`. Đồ thị có vẻ cũ thì xem \`${INFRA_DIR}/graph-refresh.sh status\` và báo người dùng.
 EOF
     echo "✅ Đã tạo AGENTS.md"
 fi
