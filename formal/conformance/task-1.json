@@ -1,49 +1,40 @@
 {
-  "task": "graph-refresh-core",
-  "description": "Property/conformance tests FP-1..FP-5 cho graph-refresh.sh. Mỗi FP gồm kiểm tra thuộc tính trên code thật (helper bash) cộng thêm kiểm chứng mức hệ thống (update/recover thật với docker giả).",
-  "testCommand": ["npx", "vitest", "run", "tests/formal"],
-  "properties": [
-    {
-      "id": "FP-1",
-      "theorem": "Quyết định chấp nhận/từ chối bản dựng là hàm thuần của (old_nodes, new_nodes, shrink_pct, dep_warning, accept_shrink): chấp nhận iff graph hợp lệ, không dep-warning, và mức giảm node <= ngưỡng (hoặc override); dep-warning và graph không hợp lệ luôn bị từ chối.",
-      "symbol": "decide_build",
-      "test": "tests/formal/fp1-decide-build.sh",
-      "cases": 960
-    },
-    {
-      "id": "FP-2",
-      "theorem": "Dấu vết dự án ổn định khi không đổi và nhạy đúng với HEAD repo gốc/lồng/submodule, unborn->commit, .graphifyignore, .git hỏng (error, không leo repo cha); sau khi bị giết ở mọi điểm dừng (accept/reject/busy), update chạy lại luôn kết thúc ở trạng thái nhất quán: inflight/pending dọn sạch, graphify-out nguyên vẹn, đồ thị là bản cũ được khôi phục hoặc bản mới được chấp nhận.",
-      "symbol": "project_fingerprint, repo_head, needs_build, build_project, finish_build, recover_inflight, clear_build_state",
-      "test": "tests/formal/fp2-fingerprint.sh",
-      "sections": ["fingerprint", "kill-at-every-stop-point"]
-    },
-    {
-      "id": "FP-3",
-      "theorem": "Bộ lọc .graphifyignore tuân ngữ nghĩa gitignore (last-match-wins, phủ định, dir-only, UTF-8 qua check-ignore -z), repo gốc không bao giờ bị loại; recover_inflight là luỹ đẳng: chạy lặp từ mọi trạng thái cho cùng kết quả, thành công thì không còn inflight, thất bại thì giữ nguyên.",
-      "symbol": "ignored_paths, project_fingerprint, recover_inflight",
-      "test": "tests/formal/fp3-ignore-filter.sh",
-      "sections": ["ignore-filter", "recover-idempotence"]
-    },
-    {
-      "id": "FP-4",
-      "theorem": "needs_build chỉ dựng khi dấu vết đổi/chưa từng dựng/--always, và throttle GRAPH_RETRY_HOURS sau lỗi theo fingerprint.attempt; commit đến GIỮA LÚC dựng (sau fingerprint.attempt) phải kích hoạt dựng lại ở lần update sau, còn không đổi thì bỏ qua.",
-      "symbol": "needs_build, project_fingerprint",
-      "test": "tests/formal/fp4-needs-build.sh",
-      "sections": ["truth-table", "real-update-mid-build-commit"]
-    },
-    {
-      "id": "FP-5",
-      "theorem": "Khôi phục graphify-out nguyên tử từng file (graphify-out/ không bao giờ biến mất, không sót *.restore.*, file ngoài whitelist không bị đụng, giữ mtime); mô hình khoá: container_restore_lock thăm dò khoá container là đủ vì khoá host toàn cục đảm bảo không writer nào khác — container chạy+rảnh->0, container bận->2, container dừng->1 (khoá host đủ), docker lỗi->2; host chết giữa khôi phục thì chạy lại hoàn tất nhất quán.",
-      "symbol": "replace_graphify_out, snapshot_graphify_out, container_restore_lock, restore_from_pending",
-      "test": "tests/formal/fp5-atomic-restore.sh",
-      "sections": ["atomic-restore", "lock-model", "host-death"]
-    }
+  "testCommand": [
+    "npx",
+    "vitest",
+    "run",
+    "tests/formal"
   ],
-  "tests": [
-    "tests/formal/fp1-decide-build.sh",
-    "tests/formal/fp2-fingerprint.sh",
-    "tests/formal/fp3-ignore-filter.sh",
-    "tests/formal/fp4-needs-build.sh",
-    "tests/formal/fp5-atomic-restore.sh"
-  ]
+  "properties": {
+    "FP-1": {
+      "codeRefs": [
+        "memory-prune/plan.mjs#planAction",
+        "memory-prune/classify.mjs#classifyMemory"
+      ],
+      "propertyTests": [
+        "tests/formal/mem5-fp.test.mjs > FP-1 planAction: isInval ⇔ fact ∧ ¬giu ∧ (tatKe ∨ ok ∧ (tam ∨ tat))",
+        "tests/formal/mem5-fp.test.mjs > FP-1 planAction: nodec ∧ nhãn bền/không chắc ⇒ không invalidate",
+        "tests/formal/mem5-fp.test.mjs > FP-1 kế hoạch ngẫu nhiên: fact bị tắt (trừ tat-ke) đều có mọi observation phụ thuộc là tam; không tat-ke ⇒ không observation không-tam bị cắt"
+      ]
+    },
+    "FP-5": {
+      "codeRefs": [
+        "memory-prune/hindsight-memories.mjs#assertPrunableBank",
+        "memory-prune.mjs#main"
+      ],
+      "propertyTests": [
+        "tests/formal/mem5-fp.test.mjs > FP-5 mọi bank được phép: dãy request chạy thử và lấy mẫu chỉ có GET",
+        "tests/formal/mem5-fp.test.mjs > FP-5 bank ngoài tập cho 0 request, lệnh trả mã 2"
+      ]
+    },
+    "FP-6": {
+      "codeRefs": [
+        "memory-prune/report.mjs#estimateRemainingRatio"
+      ],
+      "propertyTests": [
+        "tests/formal/mem5-fp.test.mjs > FP-6 (t − r)·n ≤ t·(n − r) với r ≤ t ≤ n, r < n",
+        "tests/formal/mem5-fp.test.mjs > FP-6 estimateRemainingRatio không vượt tỷ lệ gốc t/n khi bỏ r tạm (r ≤ t ≤ n, r < n)"
+      ]
+    }
+  }
 }

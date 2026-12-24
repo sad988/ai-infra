@@ -174,6 +174,7 @@ export async function backupDatabase({
   now = new Date(),
   spawnImpl = spawn,
   log = () => {},
+  prefix = DUMP_PREFIX,
 } = {}) {
   if (typeof backupDir !== "string" || backupDir.trim() === "") {
     throw new Error("backupDatabase: thiếu backupDir");
@@ -181,7 +182,7 @@ export async function backupDatabase({
   const dir = resolve(backupDir);
   await mkdir(dir, { recursive: true });
   const stamp = now.toISOString().replace(/[:.]/g, "-");
-  const finalPath = join(dir, `${DUMP_PREFIX}${safeNamePart(migration)}-${stamp}.dump`);
+  const finalPath = join(dir, `${prefix}${safeNamePart(migration)}-${stamp}.dump`);
   const tmpPath = `${finalPath}.tmp-${process.pid}`;
 
   log(`sao lưu database vào ${dir}`);

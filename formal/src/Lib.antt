@@ -1,0 +1,358 @@
+-- model: formal model managed by ADE.
+-- Each module file must be named by its parent: `pub mod Foo` here makes src/Foo.antt the module
+-- model.Foo. Theorems agreed in the plan must be declared with the exact approved names.
+from Prim.Native.Nat use ℕ, zero, suc, ◌*◌, ◌-◌, ◌≤◌, ◌<◌
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌, false≢true, true≢false
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌, ap
+
+pub data Kind : Type 0 where
+  fact : Kind
+  obs : Kind
+
+pub data Label : Type 0 where
+  tam : Label
+  ben : Label
+  kc : Label
+
+pub data Decision : Type 0 where
+  nodec : Decision
+  giu : Decision
+  tat : Decision
+  tatKe : Decision
+
+pub data Action : Type 0 where
+  inval : Action
+  keep : Action
+  blocked : Action
+
+abbrev pub isFact : Kind → Bool
+isFact fact = true
+isFact obs = false
+
+abbrev pub isTam : Label → Bool
+isTam tam = true
+isTam ben = false
+isTam kc = false
+
+abbrev pub isBenKc : Label → Bool
+isBenKc tam = false
+isBenKc ben = true
+isBenKc kc = true
+
+abbrev pub isGiu : Decision → Bool
+isGiu giu = true
+isGiu _ = false
+
+abbrev pub isTat : Decision → Bool
+isTat tat = true
+isTat _ = false
+
+abbrev pub isTatKe : Decision → Bool
+isTatKe tatKe = true
+isTatKe _ = false
+
+abbrev pub isNodec : Decision → Bool
+isNodec nodec = true
+isNodec _ = false
+
+abbrev pub isInval : Action → Bool
+isInval inval = true
+isInval _ = false
+
+-- Dependents of a fact are abstracted to one flag: ok = true iff every derived observation is tam.
+pub planAction : Kind → Label → Decision → Bool → Action
+planAction obs _ _ _ = keep
+planAction fact _ giu _ = keep
+planAction fact _ tatKe _ = inval
+planAction fact tam nodec true = inval
+planAction fact tam nodec false = blocked
+planAction fact ben nodec _ = keep
+planAction fact kc nodec _ = keep
+planAction fact _ tat true = inval
+planAction fact _ tat false = blocked
+
+pub uncertain-never-invalidated : (k : Kind) (l : Label) (d : Decision) (ok : Bool) →
+  (isInval (planAction k l d ok) ≡ (isFact k && not (isGiu d) && (isTatKe d || (ok && (isTam l || isTat d))))) ×
+  ((isInval (planAction k l d ok) ≡ true) → (isTatKe d ≡ false) → ok ≡ true) ×
+  ((isNodec d ≡ true) → isBenKc l ≡ true → isInval (planAction k l d ok) ≡ false)
+unfolding planAction
+uncertain-never-invalidated k l d ok = (grind_qf, grind_qf, grind_qf)
+
+-- ===== FP-2: apply loop over the recheck flags =====
+
+pub mapConst : Bool → List Bool → List Bool
+mapConst c [] = []
+mapConst c (x ∷ r) = c ∷ mapConst c r
+
+pub app : List Bool → List Bool → List Bool
+app [] ys = ys
+app (x ∷ xs) ys = x ∷ app xs ys
+
+pub allTrue : List Bool → Bool
+allTrue [] = true
+allTrue (x ∷ xs) = x && allTrue xs
+
+-- Once a recheck fails, nothing more is patched.
+pub goP : Bool → List Bool → List Bool
+goP _ [] = []
+goP true (true ∷ r) = true ∷ goP true r
+goP true (false ∷ r) = false ∷ goP false r
+goP false (x ∷ r) = false ∷ goP false r
+
+-- The first argument is the pre-check outcome (integrity and every item's pre-check).
+pub runApply : Bool → List Bool → List Bool
+runApply false r = mapConst false r
+runApply true r = goP true r
+
+pub goF : (r : List Bool) → goP false r ≡ mapConst false r
+unfolding goP mapConst
+goF [] = refl
+goF (x ∷ r) = ap (λ z. false ∷ z) (goF r)
+
+pub fp2-prefix : (p rest : List Bool) → allTrue p ≡ true →
+  goP true (app p (false ∷ rest)) ≡ app p (false ∷ mapConst false rest)
+unfolding goP app allTrue mapConst
+fp2-prefix [] rest h = ap (λ z. false ∷ z) (goF rest)
+fp2-prefix (true ∷ p) rest h = ap (λ z. true ∷ z) (fp2-prefix p rest h)
+fp2-prefix (false ∷ p) rest h = absurd (false≢true h)
+
+pub drift-stops-before-write : ((r : List Bool) → runApply false r ≡ mapConst false r) ×
+  ((p rest : List Bool) → allTrue p ≡ true →
+    runApply true (app p (false ∷ rest)) ≡ app p (false ∷ mapConst false rest))
+unfolding runApply goP app allTrue mapConst
+drift-stops-before-write = ((λ r. refl), (λ p rest h. fp2-prefix p rest h))
+
+-- ===== FP-3: items are (target, state invalidated); a crash after k items, possibly inside the (k+1)-th =====
+
+pub step : Bool × Bool → Bool × Bool
+step (t, s) = (t, s || t)
+
+pub patOf : Bool × Bool → Bool
+patOf (t, s) = t && not s
+
+pub applyAll : List (Bool × Bool) → List (Bool × Bool)
+applyAll [] = []
+applyAll (x ∷ r) = step x ∷ applyAll r
+
+pub pats : List (Bool × Bool) → List Bool
+pats [] = []
+pats (x ∷ r) = patOf x ∷ pats r
+
+pub falseP : List (Bool × Bool) → List Bool
+falseP [] = []
+falseP (x ∷ r) = false ∷ falseP r
+
+pub crashAt : ℕ → List (Bool × Bool) → List (Bool × Bool)
+crashAt zero r = r
+crashAt (suc k) [] = []
+crashAt (suc k) (x ∷ r) = step x ∷ crashAt k r
+
+pub crashPats : ℕ → List (Bool × Bool) → List Bool
+crashPats zero r = falseP r
+crashPats (suc k) [] = []
+crashPats (suc k) (x ∷ r) = patOf x ∷ crashPats k r
+
+pub andL : List Bool → List Bool → List Bool
+andL [] ys = []
+andL (x ∷ xs) [] = []
+andL (x ∷ xs) (y ∷ ys) = (x && y) ∷ andL xs ys
+
+pub fp3a : (k : ℕ) (r : List (Bool × Bool)) → applyAll (crashAt k r) ≡ applyAll r
+unfolding applyAll step crashAt
+fp3a zero r = refl
+fp3a (suc k) [] = refl
+fp3a (suc k) ((true, true) ∷ rest) = ap (λ l. step (true, true) ∷ l) (fp3a k rest)
+fp3a (suc k) ((true, false) ∷ rest) = ap (λ l. step (true, false) ∷ l) (fp3a k rest)
+fp3a (suc k) ((false, true) ∷ rest) = ap (λ l. step (false, true) ∷ l) (fp3a k rest)
+fp3a (suc k) ((false, false) ∷ rest) = ap (λ l. step (false, false) ∷ l) (fp3a k rest)
+
+pub fp3b : (r : List (Bool × Bool)) → pats (applyAll r) ≡ falseP r
+unfolding pats applyAll step patOf falseP
+fp3b [] = refl
+fp3b ((true, true) ∷ rest) = ap (λ l. false ∷ l) (fp3b rest)
+fp3b ((true, false) ∷ rest) = ap (λ l. false ∷ l) (fp3b rest)
+fp3b ((false, true) ∷ rest) = ap (λ l. false ∷ l) (fp3b rest)
+fp3b ((false, false) ∷ rest) = ap (λ l. false ∷ l) (fp3b rest)
+
+pub lemA : (r : List (Bool × Bool)) → andL (falseP r) (pats r) ≡ falseP r
+unfolding falseP andL pats patOf
+lemA [] = refl
+lemA ((t, s) ∷ rest) = ap (λ l. false ∷ l) (lemA rest)
+
+pub fp3c : (k : ℕ) (r : List (Bool × Bool)) → andL (crashPats k r) (pats (crashAt k r)) ≡ falseP r
+unfolding falseP andL crashPats crashAt pats patOf step
+fp3c zero r = lemA r
+fp3c (suc k) [] = refl
+fp3c (suc k) ((true, true) ∷ rest) = ap (λ l. false ∷ l) (fp3c k rest)
+fp3c (suc k) ((true, false) ∷ rest) = ap (λ l. false ∷ l) (fp3c k rest)
+fp3c (suc k) ((false, true) ∷ rest) = ap (λ l. false ∷ l) (fp3c k rest)
+fp3c (suc k) ((false, false) ∷ rest) = ap (λ l. false ∷ l) (fp3c k rest)
+
+pub crash-resume-converges : ((k : ℕ) (r : List (Bool × Bool)) → applyAll (crashAt k r) ≡ applyAll r) ×
+  ((r : List (Bool × Bool)) → pats (applyAll r) ≡ falseP r) ×
+  ((k : ℕ) (r : List (Bool × Bool)) → andL (crashPats k r) (pats (crashAt k r)) ≡ falseP r)
+crash-resume-converges = (fp3a, fp3b, fp3c)
+
+-- ===== FP-4: items are (target, state invalidated, in this batch's journal); journal starts empty =====
+
+pub patchI : Bool × Bool × Bool → Bool × Bool × Bool
+patchI (t, s, j) = (t, s || t, j || (t && not s))
+
+pub restI : Bool × Bool × Bool → Bool × Bool × Bool
+restI (t, s, true) = (t, false, false)
+restI (t, s, false) = (t, s, false)
+
+pub applyB : List (Bool × Bool × Bool) → List (Bool × Bool × Bool)
+applyB [] = []
+applyB (x ∷ r) = patchI x ∷ applyB r
+
+pub restoreB : List (Bool × Bool × Bool) → List (Bool × Bool × Bool)
+restoreB [] = []
+restoreB (x ∷ r) = restI x ∷ restoreB r
+
+pub allJFalse : List (Bool × Bool × Bool) → Bool
+allJFalse [] = true
+allJFalse ((t, s, j) ∷ r) = not j && allJFalse r
+
+pub fp4a : (r : List (Bool × Bool × Bool)) → allJFalse r ≡ true → restoreB (applyB r) ≡ r
+unfolding restoreB applyB allJFalse patchI restI
+fp4a [] h = refl
+fp4a ((t, s, true) ∷ rest) h = absurd (false≢true h)
+fp4a ((true, true, false) ∷ rest) h = ap (λ l. (true, true, false) ∷ l) (fp4a rest h)
+fp4a ((true, false, false) ∷ rest) h = ap (λ l. (true, false, false) ∷ l) (fp4a rest h)
+fp4a ((false, true, false) ∷ rest) h = ap (λ l. (false, true, false) ∷ l) (fp4a rest h)
+fp4a ((false, false, false) ∷ rest) h = ap (λ l. (false, false, false) ∷ l) (fp4a rest h)
+
+pub fp4b : (r : List (Bool × Bool × Bool)) → restoreB (restoreB r) ≡ restoreB r
+unfolding restoreB restI
+fp4b [] = refl
+fp4b ((t, s, true) ∷ rest) = ap (λ l. (t, false, false) ∷ l) (fp4b rest)
+fp4b ((t, s, false) ∷ rest) = ap (λ l. (t, s, false) ∷ l) (fp4b rest)
+
+pub fp4c : (r : List (Bool × Bool × Bool)) → allJFalse r ≡ true → restoreB r ≡ r
+unfolding restoreB restI allJFalse
+fp4c [] h = refl
+fp4c ((t, s, true) ∷ rest) h = absurd (false≢true h)
+fp4c ((t, s, false) ∷ rest) h = ap (λ l. (t, s, false) ∷ l) (fp4c rest h)
+
+pub restore-inverts-apply-and-matches-reason : ((r : List (Bool × Bool × Bool)) → allJFalse r ≡ true → restoreB (applyB r) ≡ r) ×
+  ((r : List (Bool × Bool × Bool)) → restoreB (restoreB r) ≡ restoreB r) ×
+  ((r : List (Bool × Bool × Bool)) → allJFalse r ≡ true → restoreB r ≡ r)
+restore-inverts-apply-and-matches-reason = (fp4a, fp4b, fp4c)
+
+-- ===== FP-5: request model =====
+
+pub data Method : Type 0 where
+  get : Method
+  patch : Method
+
+pub data Bank : Type 0 where
+  pe : Bank
+  clm : Bank
+  thu : Bank
+  other : Bank
+
+pub data Mode : Type 0 where
+  dry : Mode
+  sample : Mode
+  applyM : Mode
+  restoreM : Mode
+
+pub data Body : Type 0 where
+  noBody : Body
+  stateReason : Body
+
+pub data Req : Type 0 where
+  req : Method → Bank → Body → Req
+
+abbrev pub allowed : Bank → Bool
+allowed pe = true
+allowed clm = true
+allowed thu = true
+allowed other = false
+
+pub gate : Bank → List Req → List Req
+gate b rs = cond (allowed b) rs []
+
+pub reqsFor : Mode → Bank → List Req
+reqsFor dry b = gate b (req get b noBody ∷ [])
+reqsFor sample b = gate b (req get b noBody ∷ [])
+reqsFor applyM b = gate b (req get b noBody ∷ req patch b stateReason ∷ [])
+reqsFor restoreM b = gate b (req get b noBody ∷ req patch b stateReason ∷ [])
+
+pub onlyGet : List Req → Bool
+onlyGet [] = true
+onlyGet (req get _ _ ∷ r) = onlyGet r
+onlyGet (req patch _ _ ∷ r) = false
+
+pub reqGood : Req → Bool
+reqGood (req get _ _) = true
+reqGood (req patch b stateReason) = allowed b
+reqGood (req patch b noBody) = false
+
+pub allGood : List Req → Bool
+allGood [] = true
+allGood (x ∷ r) = reqGood x && allGood r
+
+pub fp5a : (b : Bank) → onlyGet (reqsFor dry b) ≡ true
+unfolding reqsFor gate onlyGet
+fp5a pe = refl
+fp5a clm = refl
+fp5a thu = refl
+fp5a other = refl
+
+pub fp5b : (b : Bank) → onlyGet (reqsFor sample b) ≡ true
+unfolding reqsFor gate onlyGet
+fp5b pe = refl
+fp5b clm = refl
+fp5b thu = refl
+fp5b other = refl
+
+pub fp5c : (m : Mode) (b : Bank) → allGood (reqsFor m b) ≡ true
+unfolding reqsFor gate allGood reqGood
+fp5c dry pe = refl
+fp5c dry clm = refl
+fp5c dry thu = refl
+fp5c dry other = refl
+fp5c sample pe = refl
+fp5c sample clm = refl
+fp5c sample thu = refl
+fp5c sample other = refl
+fp5c applyM pe = refl
+fp5c applyM clm = refl
+fp5c applyM thu = refl
+fp5c applyM other = refl
+fp5c restoreM pe = refl
+fp5c restoreM clm = refl
+fp5c restoreM thu = refl
+fp5c restoreM other = refl
+
+pub fp5d : (m : Mode) (b : Bank) → allowed b ≡ false → reqsFor m b ≡ []
+unfolding reqsFor gate
+fp5d dry pe h = absurd (true≢false h)
+fp5d dry clm h = absurd (true≢false h)
+fp5d dry thu h = absurd (true≢false h)
+fp5d dry other h = refl
+fp5d sample pe h = absurd (true≢false h)
+fp5d sample clm h = absurd (true≢false h)
+fp5d sample thu h = absurd (true≢false h)
+fp5d sample other h = refl
+fp5d applyM pe h = absurd (true≢false h)
+fp5d applyM clm h = absurd (true≢false h)
+fp5d applyM thu h = absurd (true≢false h)
+fp5d applyM other h = refl
+fp5d restoreM pe h = absurd (true≢false h)
+fp5d restoreM clm h = absurd (true≢false h)
+fp5d restoreM thu h = absurd (true≢false h)
+fp5d restoreM other h = refl
+
+pub write-boundary : ((b : Bank) → onlyGet (reqsFor dry b) ≡ true) × ((b : Bank) → onlyGet (reqsFor sample b) ≡ true) ×
+  ((m : Mode) (b : Bank) → allGood (reqsFor m b) ≡ true) ×
+  ((m : Mode) (b : Bank) → allowed b ≡ false → reqsFor m b ≡ [])
+write-boundary = (fp5a, fp5b, fp5c, fp5d)
+
+-- ===== FP-6: removing transient items never raises the transient ratio =====
+
+pub removing-transient-never-raises-ratio : (r t n : ℕ) → r ≤ t → t ≤ n → r < n → (t - r) * n ≤ t * (n - r)
+removing-transient-never-raises-ratio r t n h1 h2 h3 = grind

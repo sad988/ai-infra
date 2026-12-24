@@ -148,3 +148,13 @@ python3 mem/test_mem.py           # bộ test
 
 Điều kiện "đã merge" đọc `origin/*` có sẵn trên máy, không tự `git fetch`.
 Mô hình ba lớp: [docs/KE_HOACH_TRI_NHO_LAM_VIEC.md](docs/KE_HOACH_TRI_NHO_LAM_VIEC.md).
+
+## MEM-5 — lọc ký ức tạm trong `tci-pe` và `tci-clm` (chạy thử và lấy mẫu)
+
+`memory-prune.mjs` phân nhãn từng ký ức theo bộ luật cố định và lập kế hoạch vô hiệu hoá để người dùng duyệt.
+Mặc định chỉ GET: ghi `plan-*.json` và `report-*.md` vào `.artifacts/mem5/`. `sample --seed <n>` rút mẫu
+100 ký ức để gán nhãn lại. `--apply --plan <file> --yes` áp dụng kế hoạch đã duyệt (có khoá, kiểm tra lại
+từng mục, nhật ký, sao lưu); `restore --journal <file> [--only <bank>/<id>] [--apply]` khôi phục theo nhật ký.
+Hướng dẫn đầy đủ:
+[docs/MEM5_LOC_KY_UC_TAM.md](docs/MEM5_LOC_KY_UC_TAM.md).
+Chạy thử ngày 24/12/2026 (chưa áp dụng, bộ luật 1.3.2): ước tính 30,0% theo mốc 38%, chưa đạt 25%; cần tắt thêm khoảng 130 mục tạm, và 386 mục khong-chac cùng 60 mục blocked cần người dùng quyết. Chi tiết ở phần 6 của tài liệu.
