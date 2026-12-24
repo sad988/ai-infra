@@ -310,4 +310,131 @@ rc=$?
 assert_eq "$rc" 1 "lệch từ 25h trước (> 24h) -> exit 1"
 assert_grep "đồ thị cũ" "$T/status.out" "báo đồ thị cũ quá ngưỡng"
 
+# --- status --porcelain (REQ-12) ---------------------------------------------
+# Lưu ý: mọi lệnh 'update' cũng chạy recover_all_inflight trên TẤT CẢ dự án, nên
+# marker restore.inflight phải tạo SAU lần update cuối của section này.
+parity() { # LABEL [args]: mã thoát bản thường và --porcelain phải bằng nhau
+    local label="$1"; shift
+    run_status "$@"; local rc_plain=$?
+    run_status --porcelain "$@"; local rc_porc=$?
+    assert_eq "$rc_porc" "$rc_plain" "$label: mã thoát --porcelain bằng bản thường"
+}
+
+echo "== status --porcelain: workspace đứng đầu, chỉ sáu loại TSV, không đổi file =="
+new_project p_porc
+NEW_PROJECT_DIR="$WORKSPACE_DIR/p_porc"
+add_nested_repo "$NEW_PROJECT_DIR" src/core
+run_update --project "$NEW_PROJECT_DIR" >/dev/null 2>&1
+commit_file "$NEW_PROJECT_DIR/src/core" porc.py
+SNAP_P_BEFORE="$(snap)"
+run_status --porcelain --project "$NEW_PROJECT_DIR"
+rc=$?
+assert_eq "$(snap)" "$SNAP_P_BEFORE" "status --porcelain không đổi file nào trong dự án"
+assert_eq "$rc" 0 "porcelain: lệch trong ngưỡng -> exit 0"
+assert_eq "$(head -n1 "$T/status.out" | cut -f1)" workspace "porcelain: dòng workspace đứng đầu"
+assert_eq "$(grep -cvP '^(workspace|project|drift|stale|issue|note)\t' "$T/status.out")" 0 \
+    "porcelain: mọi dòng thuộc sáu loại TSV"
+assert_grep "^project\t\Q$NEW_PROJECT_DIR\E\tp_porc\tok\t[1-9][0-9]*$" "$T/status.out" \
+    "porcelain: dòng project có <abs>, <rel>, last_result, last_success"
+assert_grep "^drift\t\Q$NEW_PROJECT_DIR\E\tsrc/core\tmain\t[0-9a-f]{12}\t\+1/-0 commit$" "$T/status.out" \
+    "porcelain: drift có nhánh, HEAD 12 ký tự và +1/-0 commit"
+assert_nogrep 'lệch:|^== ' "$T/status.out" "porcelain: không in dòng dành cho người đọc"
+parity "lệch trong ngưỡng" --project "$NEW_PROJECT_DIR"
+
+echo "== status --porcelain: workspace rỗng chỉ in dòng workspace =="
+EMPTY_WS="$T/ws_vide"; mkdir -p "$EMPTY_WS"
+WORKSPACE_DIR="$EMPTY_WS" bash "$SCRIPT" status --porcelain >"$T/status.out" 2>"$T/status.err"
+rc=$?
+assert_eq "$rc" 0 "porcelain workspace rỗng -> exit 0"
+assert_eq "$(cat "$T/status.out")" "workspace"$'\t'"$EMPTY_WS" "porcelain workspace rỗng: chỉ dòng workspace"
+WORKSPACE_DIR="$EMPTY_WS" bash "$SCRIPT" status >"$T/status.out" 2>/dev/null
+assert_grep "Không có dự án nào" "$T/status.out" "bản thường workspace rỗng vẫn in câu cũ"
+
+echo "== status --porcelain: đồ thị cũ -> stale <abs> <onset> <giờ> <ngưỡng>, exit 1 =="
+new_project p_porc_old
+NEW_PROJECT_DIR="$WORKSPACE_DIR/p_porc_old"
+add_nested_repo "$NEW_PROJECT_DIR" src/core
+run_update --project "$NEW_PROJECT_DIR" >/dev/null 2>&1
+OLD3=$(( $(date +%s) - 172800 )); BUILD4=$(( $(date +%s) - 259200 ))
+GIT_COMMITTER_DATE="@$OLD3 +0000" commit_file "$NEW_PROJECT_DIR/src/core" old.py
+SDO="$(state_dir_for "$NEW_PROJECT_DIR")"
+sed -i -E "s/^last_success=.*/last_success=$BUILD4/; s/^fp_captured=.*/fp_captured=$BUILD4/" "$SDO/meta.env"
+run_status --porcelain --project "$NEW_PROJECT_DIR"
+rc=$?
+assert_eq "$rc" 1 "porcelain: đồ thị cũ -> exit 1"
+assert_grep "^stale\t\Q$NEW_PROJECT_DIR\E\t[0-9]+\t(4[7-9]|[5-9][0-9])\t24$" "$T/status.out" \
+    "porcelain: stale có onset epoch, giờ lệch và ngưỡng"
+parity "đồ thị cũ" --project "$NEW_PROJECT_DIR"
+
+echo "== status --porcelain: chưa dựng -> project với - và 0, issue never-built, exit 1 =="
+new_project p_porc_nb
+NEW_PROJECT_DIR="$WORKSPACE_DIR/p_porc_nb"
+run_status --porcelain --project "$NEW_PROJECT_DIR"
+rc=$?
+assert_eq "$rc" 1 "porcelain: chưa dựng -> exit 1"
+assert_eq "$(sed -n 2p "$T/status.out")" "$(printf 'project\t%s\tp_porc_nb\t-\t0' "$NEW_PROJECT_DIR")" \
+    "porcelain: dòng project của dự án chưa dựng là '-' và 0, đứng ngay sau workspace"
+assert_grep "^issue\t\Q$NEW_PROJECT_DIR\E\tnever-built$" "$T/status.out" "porcelain: dòng issue never-built"
+parity "chưa dựng" --project "$NEW_PROJECT_DIR"
+
+echo "== status --porcelain: .graphifyignore đổi -> note, exit 0 =="
+new_project p_porc_ign
+NEW_PROJECT_DIR="$WORKSPACE_DIR/p_porc_ign"
+run_update --project "$NEW_PROJECT_DIR" --create >/dev/null 2>&1
+printf 'cache/\n' > "$NEW_PROJECT_DIR/.graphifyignore"
+run_status --porcelain --project "$NEW_PROJECT_DIR"
+rc=$?
+assert_eq "$rc" 0 "porcelain: .graphifyignore đổi chỉ là note -> exit 0"
+assert_grep "^note\t\Q$NEW_PROJECT_DIR\E\tignore-changed$" "$T/status.out" "porcelain: dòng note ignore-changed"
+
+echo "== status --porcelain: last_result=skipped chỉ có note khi có last_error =="
+new_project p_porc_sk
+NEW_PROJECT_DIR="$WORKSPACE_DIR/p_porc_sk"
+run_update --project "$NEW_PROJECT_DIR" >/dev/null 2>&1
+SDS="$(state_dir_for "$NEW_PROJECT_DIR")"
+printf 'last_result=skipped\nlast_error=container dừng BI_MAT_SKIP\nlast_attempt=%s\n' "$(date +%s)" >> "$SDS/meta.env"
+run_status --porcelain --project "$NEW_PROJECT_DIR"
+assert_grep "^note\t\Q$NEW_PROJECT_DIR\E\tlast-attempt-skipped$" "$T/status.out" \
+    "porcelain: skipped có last_error -> note last-attempt-skipped"
+assert_nogrep 'BI_MAT_SKIP' "$T/status.out" "porcelain: không in nội dung last_error của skipped"
+new_project p_porc_sk2
+NEW_PROJECT_DIR="$WORKSPACE_DIR/p_porc_sk2"
+run_update --project "$NEW_PROJECT_DIR" >/dev/null 2>&1
+printf 'last_result=busy\nlast_attempt=%s\n' "$(date +%s)" >> "$(state_dir_for "$NEW_PROJECT_DIR")/meta.env"
+run_status --porcelain --project "$NEW_PROJECT_DIR"
+assert_nogrep 'last-attempt' "$T/status.out" "porcelain: busy không có last_error -> không có note"
+
+echo "== status --porcelain: lỗi gần nhất -> issue build-error, không in last_error =="
+new_project p_porc_err
+NEW_PROJECT_DIR="$WORKSPACE_DIR/p_porc_err"
+run_update --project "$NEW_PROJECT_DIR" >/dev/null 2>&1
+SDE="$(state_dir_for "$NEW_PROJECT_DIR")"
+printf 'last_result=error\nlast_error=BI_MAT_TEST_42 chi tiết\nlast_attempt=%s\n' "$(date +%s)" >> "$SDE/meta.env"
+run_status --porcelain --project "$NEW_PROJECT_DIR"
+rc=$?
+assert_eq "$rc" 1 "porcelain: last_result=error -> exit 1"
+assert_grep "^issue\t\Q$NEW_PROJECT_DIR\E\tbuild-error$" "$T/status.out" "porcelain: dòng issue build-error"
+assert_nogrep 'BI_MAT_TEST_42' "$T/status.out" "porcelain: không in nội dung last_error"
+parity "lỗi gần nhất" --project "$NEW_PROJECT_DIR"
+run_status --project "$NEW_PROJECT_DIR"
+assert_grep 'BI_MAT_TEST_42' "$T/status.out" "bản thường vẫn in last_error (đầu ra cũ giữ nguyên)"
+
+echo "== status --porcelain: restore.inflight còn sót -> issue (đặt SAU mọi update) =="
+new_project p_porc_ri
+NEW_PROJECT_DIR="$WORKSPACE_DIR/p_porc_ri"
+run_update --project "$NEW_PROJECT_DIR" >/dev/null 2>&1
+touch "$(state_dir_for "$NEW_PROJECT_DIR")/restore.inflight"
+run_status --porcelain --project "$NEW_PROJECT_DIR"
+rc=$?
+assert_eq "$rc" 1 "porcelain: restore.inflight sót -> exit 1"
+assert_grep "^issue\t\Q$NEW_PROJECT_DIR\E\trestore-inflight$" "$T/status.out" "porcelain: dòng issue restore-inflight"
+
+echo "== status --porcelain: sai tham số -> exit 2, giống bản thường =="
+bash "$SCRIPT" status --porcelain --bogus >"$T/status.out" 2>/dev/null; rc_p=$?
+bash "$SCRIPT" status --bogus >/dev/null 2>&1; rc_n=$?
+assert_eq "$rc_p" 2 "porcelain: tham số lạ -> exit 2"
+assert_eq "$rc_p" "$rc_n" "porcelain: mã thoát tham số lạ bằng bản thường"
+assert_eq "$(cat "$T/status.out")" "" "porcelain: tham số lạ không in dòng nào ra stdout"
+bash "$SCRIPT" status --porcelain --project >/dev/null 2>&1; assert_eq "$?" 2 "porcelain: --project thiếu giá trị -> exit 2"
+
 summary

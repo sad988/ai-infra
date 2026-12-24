@@ -7,7 +7,7 @@
 #
 # Lệnh:
 #   update     [--project DIR] [--create] [--always] [--wait] [--accept-shrink]
-#   status     [--project DIR]
+#   status     [--project DIR] [--porcelain]
 #   restore    --project DIR [--wait]
 #   timer      install|uninstall
 #   lock-path
@@ -1166,11 +1166,31 @@ scan_root_check() { # proj rel
     warn "scan_root của ${2:-.} là '$sr' (mong '/workspace/$2') — đồ thị có thể được dựng từ sai gốc."
 }
 
+# status --porcelain: mỗi dòng stdout là một bản ghi TSV, loại đầu là một trong
+# workspace|project|drift|stale|issue|note. Ngoài --porcelain, emit không in gì,
+# nên đầu ra mặc định giữ nguyên từng ký tự.
+#   workspace <WORKSPACE_DIR>                                  luôn đứng đầu
+#   project   <abs> <rel> <last_result|-> <last_success|0>    dự án đã được xét; luôn trước mọi dòng khác của dự án
+#   drift     <abs> <repo> <nhánh|-> <HEAD 12 ký tự|-> <mô tả> repo lệch HEAD (mô tả có "+a/-b commit" nếu đếm được)
+#   stale     <abs> <onset epoch> <giờ lệch> <ngưỡng giờ>    đồ thị cũ quá ngưỡng (exit 1)
+#   issue     <abs> <mã>                                       never-built|no-success|no-fingerprint|restore-inflight|build-error (exit 1)
+#   note      <abs> <mã>                                       ignore-changed|restored|last-attempt-skipped|last-attempt-busy
+# <abs> là đường dẫn dự án như discover_projects tìm thấy (mem so khớp bằng realpath).
+# Không in nội dung last_error (có thể chứa thông tin máy).
+STATUS_PORC=0
+emit() { # loại field... — chỉ in khi STATUS_PORC=1
+    [ "$STATUS_PORC" = 1 ] || return 0
+    local IFS=$'\t'
+    printf '%s\n' "$*"
+}
+
 cmd_status() {
     GRAPH_REFRESH_ERR_RC=2   # sai tham số/cấu hình -> mã thoát 2
     local opt_project=""
+    STATUS_PORC=0
     while [ $# -gt 0 ]; do
         case "$1" in
+            --porcelain) STATUS_PORC=1; shift ;;
             --project)
                 [ $# -ge 2 ] || die "--project cần một tham số"
                 opt_project="$2"; shift 2 ;;
@@ -1198,38 +1218,45 @@ cmd_status() {
         while IFS= read -r d; do [ -n "$d" ] && projects+=("$d"); done < "$plist"
         rm -f "$plist"
     fi
-    [ ${#projects[@]} -gt 0 ] || { info "Không có dự án nào."; return 0; }
+    emit workspace "$WORKSPACE_DIR"
+    [ ${#projects[@]} -gt 0 ] || { [ "$STATUS_PORC" = 1 ] || info "Không có dự án nào."; return 0; }
 
     timer_check
 
-    local now stale=0 proj rel sd meta saved cur last_success last_attempt
+    local now stale=0 proj rel sd meta saved cur last_success last_attempt pr_res pr_ok hd
     local last_result err ref onset ds r1 s1 s2 desc br t
     now="$(date +%s)"
     for proj in "${projects[@]}"; do
         rel="${proj#"$WORKSPACE_DIR"/}"
         sd="$(project_state_dir "$proj")"
         meta="$sd/meta.env"
-        echo "== $rel"
+        [ "$STATUS_PORC" = 1 ] || echo "== $rel"
+        pr_res="-"; pr_ok=0
+        if [ -f "$meta" ]; then
+            pr_ok="$(num "$(meta_getv "$meta" last_success)")"
+            pr_res="$(meta_getv "$meta" last_result)"; pr_res="${pr_res:--}"
+        fi
+        emit project "$proj" "$rel" "$pr_res" "$pr_ok"
         scan_root_check "$proj" "$rel"
         if [ -f "$sd/restore.inflight" ]; then
-            echo "   restore trước bị giết giữa chừng (restore.inflight còn sót) — update/restore sẽ ghi lại prev"
-            stale=1
+            [ "$STATUS_PORC" = 1 ] || echo "   restore trước bị giết giữa chừng (restore.inflight còn sót) — update/restore sẽ ghi lại prev"
+            stale=1; emit issue "$proj" restore-inflight
         fi
         if [ ! -f "$meta" ]; then
-            echo "   chưa từng dựng đồ thị bằng graph-refresh"
-            stale=1; continue
+            [ "$STATUS_PORC" = 1 ] || echo "   chưa từng dựng đồ thị bằng graph-refresh"
+            stale=1; emit issue "$proj" never-built; continue
         fi
         last_success="$(num "$(meta_getv "$meta" last_success)")"
         last_attempt="$(num "$(meta_getv "$meta" last_attempt)")"
         last_result="$(meta_getv "$meta" last_result)"; last_result="${last_result:-ok}"
         err="$(meta_getv "$meta" last_error)"
         if [ "$last_success" -gt 0 ]; then
-            printf '   dựng thành công lần cuối: %s (%d giờ trước)\n' \
+            [ "$STATUS_PORC" = 1 ] || printf '   dựng thành công lần cuối: %s (%d giờ trước)\n' \
                 "$(date -d "@$last_success" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || date -r "$last_success" '+%Y-%m-%d %H:%M:%S')" \
                 $(( (now - last_success) / 3600 ))
         else
-            echo "   chưa có lần dựng thành công"
-            stale=1
+            [ "$STATUS_PORC" = 1 ] || echo "   chưa có lần dựng thành công"
+            stale=1; emit issue "$proj" no-success
         fi
         # Repo con nào lệch HEAD so với dấu vết đã lưu — so HỢP của hai phía
         # để repo MỚI THÊM (chỉ có trong cur) cũng được liệt kê là lệch.
@@ -1249,7 +1276,8 @@ cmd_status() {
             ign_s="$(awk -F'\t' '$1=="ignore"{print $2}' "$saved" | head -n1)"
             ign_c="$(awk -F'\t' '$1=="ignore"{print $2}' "$cur" | head -n1)"
             if [ "$ign_s" != "$ign_c" ]; then
-                echo "   lưu ý: .graphifyignore đã thay đổi so với lúc dựng (update sẽ dựng lại)"
+                [ "$STATUS_PORC" = 1 ] || echo "   lưu ý: .graphifyignore đã thay đổi so với lúc dựng (update sẽ dựng lại)"
+                emit note "$proj" ignore-changed
             fi
             local repos
             repos="$( { awk -F'\t' '$1!="ignore"&&$1!="image"{print $1}' "$saved"
@@ -1270,7 +1298,10 @@ cmd_status() {
                 else
                     br="$(repo_branch "$proj/$r1")"
                 fi
-                printf '   lệch: %-28s %-14s HEAD=%-12s %s\n' "$r1" "$br" "${s2:0:12}" "$desc"
+                [ "$STATUS_PORC" = 1 ] || printf '   lệch: %-28s %-14s HEAD=%-12s %s\n' "$r1" "$br" "${s2:0:12}" "$desc"
+                hd="-"
+                if [ -n "$s2" ]; then hd="${s2:0:12}"; fi
+                emit drift "$proj" "$r1" "${br:--}" "$hd" "$desc"
                 # Mốc bắt đầu lệch CỦA TỪNG repo: mục reflog HEAD sớm nhất sau
                 # mốc chụp; repo không có reflog/mục phù hợp -> lùi về ref.
                 # Lấy min trên mọi repo lệch (kể cả repo không có reflog).
@@ -1289,8 +1320,8 @@ cmd_status() {
             if [ "$drift" -gt 0 ]; then
                 ds="$onset"
                 if [ $((now - ds)) -gt $((GRAPH_STALE_HOURS * 3600)) ]; then
-                    stale=1
-                    printf '   đồ thị cũ: bắt đầu lệch %s, đã %d giờ (ngưỡng %sh)\n' \
+                    stale=1; emit stale "$proj" "$ds" "$(( (now - ds) / 3600 ))" "$GRAPH_STALE_HOURS"
+                    [ "$STATUS_PORC" = 1 ] || printf '   đồ thị cũ: bắt đầu lệch %s, đã %d giờ (ngưỡng %sh)\n' \
                         "$(date -d "@$ds" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || date -r "$ds" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo "$ds")" \
                         $(( (now - ds) / 3600 )) "$GRAPH_STALE_HOURS"
                 fi
@@ -1298,26 +1329,30 @@ cmd_status() {
         else
             # Có meta (đã từng dựng) nhưng mất fingerprint.txt -> không còn
             # mốc để so, coi như chưa có mốc: báo và tính không ổn.
-            echo "   (có trạng thái nhưng thiếu fingerprint.txt — không so được)"
-            stale=1
+            [ "$STATUS_PORC" = 1 ] || echo "   (có trạng thái nhưng thiếu fingerprint.txt — không so được)"
+            stale=1; emit issue "$proj" no-fingerprint
         fi
         # Lần dựng lỗi gần nhất cũng làm status báo không ổn (exit != 0).
         if [ "$last_result" = "error" ]; then
-            stale=1
-            printf '   lỗi gần nhất: %s (lần thử %s)\n' "${err:-không rõ}" \
+            stale=1; emit issue "$proj" build-error
+            [ "$STATUS_PORC" = 1 ] || printf '   lỗi gần nhất: %s (lần thử %s)\n' "${err:-không rõ}" \
                 "$(date -d "@$last_attempt" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || date -r "$last_attempt" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo '?')"
         elif [ "$last_result" = "restored" ]; then
             local lr
             lr="$(num "$(meta_getv "$meta" last_restored)")"
-            printf '   đã khôi phục bản prev lúc %s (ghim tới khi code đổi)\n' \
+            emit note "$proj" restored
+            [ "$STATUS_PORC" = 1 ] || printf '   đã khôi phục bản prev lúc %s (ghim tới khi code đổi)\n' \
                 "$(date -d "@$lr" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || date -r "$lr" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo "$lr")"
         fi
         # last_error cũng đi kèm last_result=skipped/busy (vd container dừng,
         # khoá bận) — phải hiện, nếu không lỗi gần nhất bị ẩn hoàn toàn.
         case "$last_result" in
             skipped|busy)
-                [ -n "$err" ] && printf '   lỗi gần nhất: %s (lần thử %s)\n' "$err" \
-                    "$(date -d "@$last_attempt" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || date -r "$last_attempt" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo '?')"
+                if [ -n "$err" ]; then
+                    emit note "$proj" "last-attempt-$last_result"
+                    [ "$STATUS_PORC" = 1 ] || printf '   lỗi gần nhất: %s (lần thử %s)\n' "$err" \
+                        "$(date -d "@$last_attempt" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || date -r "$last_attempt" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo '?')"
+                fi
                 ;;
         esac
     done

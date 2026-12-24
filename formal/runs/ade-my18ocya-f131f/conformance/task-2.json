@@ -1,0 +1,17 @@
+{
+  "testCommand": ["npx", "vitest", "run", "tests/formal"],
+  "properties": {
+    "FP-3": {
+      "codeRefs": [
+        "mem/mem.py#graph_level"
+      ],
+      "propertyTests": [
+        "tests/formal/mem-graph-level.test.mjs > FP-3 graph-level-never-masks-problems: Match ⇔ c ∧ l ∧ ¬b ∧ ¬d",
+        "tests/formal/mem-graph-level.test.mjs > FP-3 graph-level-never-masks-problems: Error ⇔ c ∧ l ∧ b, bất kể d",
+        "tests/formal/mem-graph-level.test.mjs > FP-3 graph-level-never-masks-problems: Estimate ⇔ c ∧ ¬l ∧ ¬i",
+        "tests/formal/mem-graph-level.test.mjs > FP-3 graph-level-never-masks-problems: c = sai thì luôn Unknown",
+        "tests/formal/mem-graph-level.test.mjs > FP-3 graph-level-never-masks-problems: mỗi tổ hợp cho đúng một mức thuộc tập đã biết"
+      ]
+    }
+  }
+}
