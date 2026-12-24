@@ -98,7 +98,7 @@ else
     cat > "$PROJECT_DIR/AGENTS.md" <<EOF
 # Quy tắc làm việc với MCP cho dự án ${RAW_NAME}
 1. **Khi bắt đầu nhiệm vụ mới:** Luôn gọi \`recall\` của \`hindsight\` trước để kiểm tra các quyết định kiến trúc, bug cũ và quy ước của dự án này.
-2. **Khi tìm kiếm code/luồng gọi hàm:** Ưu tiên dùng các tool của \`graphify\` (\`query_graph\`, \`get_node\`, \`get_neighbors\`, \`shortest_path\`, \`god_nodes\`, \`affected\`...) thay vì quét toàn bộ thư mục. Server Graphify dùng chung cho nhiều dự án nên **luôn truyền \`project_path="${CONTAINER_PROJECT_DIR}"\`** (đồ thị nằm ở \`${CONTAINER_PROJECT_DIR}/graphify-out/graph.json\`). Nếu kết quả có vẻ cũ so với code, báo người dùng chạy lại \`init-ai-project.sh\` để cập nhật đồ thị.
+2. **Khi tìm kiếm code/luồng gọi hàm:** Ưu tiên dùng các tool của \`graphify\` (\`query_graph\`, \`get_node\`, \`get_neighbors\`, \`shortest_path\`, \`god_nodes\`, \`affected\`...) thay vì quét toàn bộ thư mục. Server Graphify dùng chung cho nhiều dự án nên **luôn truyền \`project_path="${CONTAINER_PROJECT_DIR}"\`** (đồ thị nằm ở \`${CONTAINER_PROJECT_DIR}/graphify-out/graph.json\`). Nếu kết quả có vẻ cũ so với code, báo NGƯỜI DÙNG chạy trên máy host (agent trong container không thấy thư mục ai-infra): \`graph-refresh.sh status\` để xem repo nào lệch HEAD; nếu đồ thị cũ thì chạy \`graph-refresh.sh update --project <thư mục dự án>\`, hoặc chạy lại \`init-ai-project.sh\`.
 3. **Khi hoàn thành tính năng hoặc sửa xong bug quan trọng:** Gọi \`retain\` vào \`hindsight\` để lưu lại nguyên nhân lỗi, giải pháp hoặc quy ước mới cho các phiên làm việc sau.
 EOF
     echo "✅ Đã tạo AGENTS.md"
@@ -116,9 +116,68 @@ if [ -e "$PROJECT_DIR/.git" ]; then
     fi
 fi
 
+# --- 5b. Tạo .graphifyignore nếu chưa có (loại thư mục không phải mã nguồn) ---
+# Phải có TRƯỚC lần dựng graphify đầu tiên để đồ thị không lẫn file rác
+# (.artifacts, .paseo, graphify-out...). File đã có thì giữ nguyên từng byte —
+# chỉ cảnh báo các mẫu bắt buộc còn thiếu. Dạng tương đương được chấp nhận:
+# '.paseo' không có '/' cuối, '/.paseo/', dòng CRLF, khoảng trắng thừa, comment.
+GRAPHIFYIGNORE_TMPL="$INFRA_DIR/templates/graphifyignore"
+GRAPHIFYIGNORE_REQUIRED=(".artifacts/" ".paseo/" ".gstack/" ".claude/" ".agents/" "graphify-out/")
+if [ ! -f "$PROJECT_DIR/.graphifyignore" ]; then
+    [ -f "$GRAPHIFYIGNORE_TMPL" ] \
+        || die "Thiếu mẫu $GRAPHIFYIGNORE_TMPL — không tạo được .graphifyignore."
+    cp "$GRAPHIFYIGNORE_TMPL" "$PROJECT_DIR/.graphifyignore"
+    echo "✅ Đã tạo .graphifyignore"
+else
+    GI_MISSING=()
+    while IFS= read -r gi_pat; do
+        [ -n "$gi_pat" ] || continue
+        gi_norm="${gi_pat%/}"; gi_norm="${gi_norm#/}"
+        gi_found=0
+        while IFS= read -r gi_line || [ -n "$gi_line" ]; do
+            gi_line="${gi_line%$'\r'}"
+            gi_line="${gi_line#"${gi_line%%[![:space:]]*}"}"   # bỏ khoảng trắng đầu
+            gi_line="${gi_line%"${gi_line##*[![:space:]]}"}"   # bỏ khoảng trắng cuối
+            [ -z "$gi_line" ] && continue
+            case "$gi_line" in '#'*) continue ;; esac
+            gi_line="${gi_line%/}"; gi_line="${gi_line#/}"
+            if [ "$gi_line" = "$gi_norm" ]; then gi_found=1; break; fi
+        done < "$PROJECT_DIR/.graphifyignore"
+        [ "$gi_found" = 1 ] || GI_MISSING+=("$gi_pat")
+    done < <(printf '%s\n' "${GRAPHIFYIGNORE_REQUIRED[@]}")
+    if [ "${#GI_MISSING[@]}" -gt 0 ]; then
+        echo "⚠️  .graphifyignore đã có sẵn — giữ nguyên từng byte. Còn thiếu mẫu bắt buộc: ${GI_MISSING[*]} (thêm vào để đồ thị không lẫn file rác)." >&2
+    fi
+fi
+
 # --- 6. Tạo/cập nhật đồ thị cấu trúc code (AST, không gọi LLM) ---
-echo "🕸️  Đang quét mã nguồn và tạo đồ thị Graphify..."
-dc exec -T -w "$CONTAINER_PROJECT_DIR" graphify-mcp graphify update .
+# Đi qua graph-refresh.sh: cùng đường cập nhật định kỳ (dấu vết HEAD của repo gốc
+# và mọi repo lồng, dựng trong container graphify-server, khoá + timeout + đánh
+# giá an toàn). --create cho dự án chưa có graphify-out; --wait để chờ khi timer
+# đang dựng; --always giữ nguyên hành vi cũ: chạy lại init luôn cập nhật cả thay
+# đổi chưa commit (dấu vết chỉ theo dõi commit, không theo working tree).
+# Update lỗi -> graph-refresh.sh thoát mã khác 0 -> init dừng luôn (set -e).
+# Contract với graph-refresh.sh: `update --project` phải trả mã KHÁC 0 khi dự
+# án được yêu cầu không được dựng (container bận, không hỏi được Docker,
+# recover_inflight lỗi...). Init vẫn tự kiểm tra dòng tổng kết "Xong:" vì
+# cmd_update hiện trả 0 cả khi dự án bị bỏ qua — label ghi graph.json sẽ đua
+# với tiến trình dựng còn sót trong container.
+[ -x "$INFRA_DIR/graph-refresh.sh" ] \
+    || die "Không thấy $INFRA_DIR/graph-refresh.sh — không thể cập nhật đồ thị."
+echo "🕸️  Đang quét mã nguồn và tạo đồ thị Graphify (qua graph-refresh.sh)..."
+UPDATE_LOG="$(mktemp)"
+if ! "$INFRA_DIR/graph-refresh.sh" update --project "$PROJECT_DIR" --create --wait --always \
+    2>&1 | tee "$UPDATE_LOG"; then
+    rm -f "$UPDATE_LOG"
+    die "Cập nhật đồ thị thất bại — xem log graph-refresh ở trên."
+fi
+# Một dự án được --project chỉ định phải được dựng đúng 1 lần; bị bỏ qua do
+# container/docker/recover vẫn trả 0 nên phải đọc dòng tổng kết.
+grep -q "Xong: 1 dự án được yêu cầu dựng" "$UPDATE_LOG" \
+    || { rm -f "$UPDATE_LOG"; die "Update không dựng dự án (bị bỏ qua do container/docker?) — xem log graph-refresh ở trên."; }
+rm -f "$UPDATE_LOG"
+[ -f "$PROJECT_DIR/graphify-out/graph.json" ] \
+    || die "Update xong nhưng chưa có $PROJECT_DIR/graphify-out/graph.json — không đặt tên cụm."
 
 # --- 7. Đặt tên cụm (community) bằng LLM Gemini (tắt: GRAPHIFY_LABEL=off trong .env) ---
 # Gửi tên node/file của đồ thị (không gửi nội dung file) tới Google Gemini.
@@ -130,6 +189,13 @@ if [ "${GRAPHIFY_LABEL:-on}" = "on" ]; then
     LABEL_MODEL="${LABEL_MODEL:-gemini-3.8-flash}"
     echo "🏷️  Đang đặt tên cụm bằng LLM (gemini/${LABEL_MODEL})..."
     LABEL_LOG="$(mktemp)"
+    # graphify label ghi lại graph.json — phải giữ CÙNG khoá host với
+    # graph-refresh.sh, nếu không timer/update có thể đang dựng graph cùng lúc.
+    # Chờ tối đa 10 phút; hết giờ thì bỏ qua (an toàn hơn là ghi đua).
+    GR_LOCK="$("$INFRA_DIR/graph-refresh.sh" lock-path 2>/dev/null || true)"
+    LBL_FD=""
+    if [ -n "$GR_LOCK" ] && { exec {LBL_FD}>"$GR_LOCK"; } 2>/dev/null \
+        && flock -w 600 "$LBL_FD" 2>/dev/null; then
     # Model reasoning tiêu token đầu ra cho phần suy luận; trần mặc định của graphify (~800 token/lô)
     # khiến lô trả về rỗng -> nâng trần (chỉ là giới hạn trên, tính phí theo token dùng thật).
     # graphify label trả mã thoát 0 ngay cả khi rơi về tên tạm, nên phải kiểm tra log để biết kết quả thật.
@@ -143,6 +209,9 @@ if [ "${GRAPHIFY_LABEL:-on}" = "on" ]; then
         fi
     else
         echo "⚠️  Đặt tên cụm thất bại (đồ thị vẫn đã cập nhật, cụm giữ tên tạm). Chạy lại script để thử lại." >&2
+    fi
+    else
+        echo "⚠️  Bỏ qua đặt tên cụm: graph-refresh đang giữ khoá quá 10 phút (đang dựng đồ thị). Chạy lại script sau." >&2
     fi
     rm -f "$LABEL_LOG"
 else

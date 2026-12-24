@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# systemctl giả cho tests/ — chỉ ghi nhận lời gọi, luôn thành công.
+# Đặt trong PATH thay systemctl thật để test timer không đụng systemd thật.
+# GRAPH_MOCK_TIMER_ENABLED=0 -> is-enabled thất bại; GRAPH_MOCK_TIMER_ACTIVE=0
+# -> is-active thất bại (mô phỏng timer chưa bật/chưa chạy cho lệnh status).
+set -uo pipefail
+LOG="${GRAPH_MOCK_SYSTEMCTL_LOG:-/dev/null}"
+{ printf 'systemctl'; printf ' %s' "$@"; printf '\n'; } >>"$LOG" 2>/dev/null || true
+for a in "$@"; do
+    case "$a" in
+        is-enabled) [ "${GRAPH_MOCK_TIMER_ENABLED:-1}" = "1" ] || exit 1 ;;
+        is-active)  [ "${GRAPH_MOCK_TIMER_ACTIVE:-1}" = "1" ]  || exit 3 ;;
+    esac
+done
+exit 0

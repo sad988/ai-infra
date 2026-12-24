@@ -10,3 +10,6 @@ backup/
 .artifacts/
 # Đồ thị Graphify của chính repo này (dựng trên host, xem docker-compose.yaml)
 graphify-out/
+
+# Dependencies của test formal (vitest)
+node_modules/

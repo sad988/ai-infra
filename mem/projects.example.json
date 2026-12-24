@@ -1,0 +1,55 @@
+{
+  "hindsight_url": "http://127.0.0.1:8888",
+  "guard_since": "2026-12-24T02:20:00",
+  "known_banks": ["memory", "tci-rattle"],
+  "projects": [
+    {
+      "name": "TCI_PE",
+      "root": "/home/longnp/projects/TCI_PE",
+      "bank": "tci-pe",
+      "graph": "/home/longnp/projects/TCI_PE",
+      "main": {
+        ".": "origin/main",
+        "core-api": "origin/develop",
+        "core-web": "origin/develop",
+        "core-web-ho": "origin/develop"
+      }
+    },
+    {
+      "name": "TCI_CLM",
+      "root": "/home/longnp/projects/TCI_CLM",
+      "bank": "tci-clm",
+      "graph": "/home/longnp/projects/TCI_CLM",
+      "main": {
+        ".": "origin/main",
+        "claim-service": "origin/develop",
+        "claim-web": "origin/develop",
+        "core-api": "origin/develop",
+        "opes-claims": "origin/dev",
+        "smart-hub": "origin/dev",
+        "src/smart-hub": "origin/dev",
+        "src/core": "origin/dev",
+        "syner247-web": "origin/dev",
+        "synersure247-service": "origin/dev"
+      }
+    },
+    {
+      "name": "ade",
+      "root": "/home/longnp/projects/ade",
+      "bank": "ade",
+      "graph": "/home/longnp/projects/ade",
+      "main": {
+        ".": "origin/main"
+      }
+    },
+    {
+      "name": "ai-infra",
+      "root": "/home/longnp/ai-infra",
+      "bank": "ai-infra",
+      "graph": "/home/longnp/ai-infra",
+      "main": {
+        ".": "origin/main"
+      }
+    }
+  ]
+}

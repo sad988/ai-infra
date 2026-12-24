@@ -1,0 +1,66 @@
+{
+  "task": "mem3-apply",
+  "description": "Property/conformance tests FP-1..FP-5 cho memory-migrate (MEM-3 apply). FP-1: mục không chắc chắn không bao giờ bị chuyển (planActions/classifyItem + chốt chặn trong applyPlan). FP-2: applyPlan idempotent theo operation_id uuid5, sàng lọc trùng targetIndex, không ghi đè document_id của migration khác. FP-3: không bao giờ quá 4 operation chờ phía server kể cả operation dở. FP-4: chạy thử chỉ GET, apply giữ nguyên bank nguồn và document có sẵn, assertWritableBank chỉ mở 3 bank đích + tmp-mem3-*. FP-5: apply rồi rollback --migration trả bank đích về đúng danh sách document ban đầu.",
+  "testCommand": ["npx", "vitest", "run", "tests/formal"],
+  "properties": {
+    "FP-1": {
+      "codeRefs": [
+        "memory-migrate/plan.mjs#planActions",
+        "memory-migrate/classify.mjs#classifyItem",
+        "memory-migrate/apply.mjs#applyPlan"
+      ],
+      "propertyTests": [
+        "tests/formal/mem3-fp.test.mjs > FP-1 uncertain-never-transferred > planActions: transfer luôn eligible, keep luôn keep, vua/thap không decision không bao giờ transfer",
+        "tests/formal/mem3-fp.test.mjs > FP-1 uncertain-never-transferred > classifyItem: 'cao' luôn kèm target hợp lệ; mọi kết quả deterministic",
+        "tests/formal/mem3-fp.test.mjs > FP-1 uncertain-never-transferred > applyPlan: mục thiếu confidence 'cao' VÀ quyết định bank -> không bao giờ POST"
+      ]
+    },
+    "FP-2": {
+      "codeRefs": [
+        "memory-migrate/apply.mjs#applyPlan",
+        "memory-migrate/apply.mjs#operationIdFor",
+        "memory-migrate/plan.mjs#checkTargetDuplicate"
+      ],
+      "propertyTests": [
+        "tests/formal/mem3-fp.test.mjs > FP-2 apply-idempotent + không ghi đè > rerun cùng migration -> alreadyDone 0 POST; migration khác -> vẫn không ghi đè; doc_id có sẵn -> skip"
+      ]
+    },
+    "FP-3": {
+      "codeRefs": [
+        "memory-migrate/apply.mjs#applyPlan"
+      ],
+      "propertyTests": [
+        "tests/formal/mem3-fp.test.mjs > FP-3 pending-window-bounded > mọi dãy sự kiện: số operation pending/processing phía server không bao giờ quá 4"
+      ]
+    },
+    "FP-4": {
+      "codeRefs": [
+        "memory-migrate/apply.mjs#applyPlan",
+        "memory-migrate/hindsight-writer.mjs#assertWritableBank",
+        "memory-migrate.mjs#cmdPlan"
+      ],
+      "propertyTests": [
+        "tests/formal/mem3-fp.test.mjs > FP-4 source-preserved + writable whitelist > chạy thử (CLI) không đổi gì: mọi request là GET, snapshot bank giữ nguyên",
+        "tests/formal/mem3-fp.test.mjs > FP-4 source-preserved + writable whitelist > apply: bank nguồn giữ nguyên, doc có sẵn ở đích được giữ, doc mới mang dấu migration",
+        "tests/formal/mem3-fp.test.mjs > FP-4 source-preserved + writable whitelist > assertWritableBank: chỉ 3 bank đích + tmp-mem3-*, mọi bank khác ném WritableBankError"
+      ]
+    },
+    "FP-5": {
+      "codeRefs": [
+        "memory-migrate/rollback.mjs#rollbackMigration",
+        "memory-migrate/rollback.mjs#isMigrationDoc",
+        "memory-migrate/apply.mjs#applyPlan"
+      ],
+      "propertyTests": [
+        "tests/formal/mem3-fp.test.mjs > FP-5 rollback-restores-target > apply rồi rollback --migration trả bank đích về đúng danh sách document ban đầu"
+      ]
+    }
+  },
+  "tests": [
+    "tests/formal/mem3-fp.test.mjs",
+    "tests/formal/cli.test.mjs",
+    "tests/formal/classify.test.mjs",
+    "tests/formal/normalize-plan.test.mjs",
+    "tests/formal/plan.test.mjs"
+  ]
+}
