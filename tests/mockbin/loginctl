@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# loginctl giả cho tests/ — chỉ 'show-user -p Linger --value' được hỗ trợ,
+# in $GRAPH_MOCK_LINGER (mặc định 'yes'). Mọi lệnh khác -> exit 0.
+set -uo pipefail
+LOG="${GRAPH_MOCK_LOGINCTL_LOG:-/dev/null}"
+{ printf 'loginctl'; printf ' %s' "$@"; printf '\n'; } >>"$LOG" 2>/dev/null || true
+case " $* " in
+    *" show-user "*" Linger "*) printf '%s\n' "${GRAPH_MOCK_LINGER:-yes}"; exit 0 ;;
+esac
+exit 0

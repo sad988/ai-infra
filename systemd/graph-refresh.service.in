@@ -1,0 +1,21 @@
+[Unit]
+Description=Cap nhat dinh ky do thi Graphify (graph-refresh.sh update)
+
+[Service]
+Type=oneshot
+# Nice/IOWeight chi ap dung cho TIEN TRINH graph-refresh.sh tren host
+# (git/fingerprint/di chuyen file); tien trinh graphify chay BEN TRONG
+# container da duoc 'nice -n 19' + 'ionice -c3' ngay trong lenh docker exec.
+Nice=10
+IOSchedulingClass=idle
+# @STATE_ENV@ = 'Environment=XDG_STATE_HOME=...' khi nguoi cai co dat bien
+# nay ( Rong = de mac dinh ~/.local/state, trung voi lenh chay tay).
+@STATE_ENV@
+# TimeoutStartSec duoc tinh khi 'timer install' theo worst-case:
+# moi du an co the dung 2 lan (tu choi -> --force), moi lan gom cho khoa
+# container + timeout; phai lon hon TONG thoi gian, neu khong systemd giet
+# giua chung mot du an. Chay lai 'timer install' khi doi cau hinh/so du an.
+TimeoutStartSec=@TIMEOUT_START_SEC@
+# ExecStart duoc boc nhay: duong dan repo co the chua dau cach; '%' trong
+# duong dan da duoc thoat thanh '%%' luc render.
+ExecStart="@SCRIPT@" update

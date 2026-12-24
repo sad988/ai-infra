@@ -1,0 +1,17 @@
+[Unit]
+Description=Hen gio cap nhat do thi Graphify
+
+[Timer]
+# Khong OnCalendar co dinh: timer danh thuc lai 15 phut sau moi lan service
+# chay xong (OnUnitInactiveSec), 15 phut sau khi timer duoc bat (OnActiveSec)
+# va 10 phut sau khi boot (OnBootSec) — don ca truong hop may tat dung gio.
+# LUU Y: CHI OnBootSec co the chay NGAY — no tinh tu luc boot, nen tren may
+# da bat >10 phut thi 'enable --now' se kich service lap tuc. OnActiveSec
+# tinh tu luc timer duoc kich hoat (= bay gio) nen luon cho 15 phut.
+OnBootSec=10min
+OnActiveSec=15min
+OnUnitInactiveSec=15min
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
