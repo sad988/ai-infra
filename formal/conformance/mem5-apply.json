@@ -1,0 +1,87 @@
+{
+  "task": "mem5-apply",
+  "description": "Property/conformance tests FP-1, FP-2, FP-3, FP-5 cho MEM-5 (memory-prune). FP-1: mục không chắc chắn hoặc bền không bao giờ bị tắt; mục tắt phải qua chốt observation (planAction, gateOf). FP-2: vòng ghi dừng đúng tại mục bị đổi, mục sau không nhận PATCH (runApply/runTargets, kiểm tra lại trước mỗi PATCH). FP-3: ngắt hoặc lỗi tại mọi điểm rồi chạy lại cho trạng thái cuối bằng chạy trọn, mỗi mục tối đa một PATCH hiệu lực. FP-5: ranh giới ghi: chỉ GET và PATCH với khoá state/reason, chỉ trên bank được phép. FP-4: khôi phục chỉ đổi mục có trong nhật ký, đang invalidated, và lý do đúng mã đợt (restoreBatch/restore.mjs#runRestore); khôi phục lần hai không đổi gì.",
+  "testCommand": [
+    "npx",
+    "vitest",
+    "run",
+    "tests/formal"
+  ],
+  "properties": {
+    "FP-1": {
+      "codeRefs": [
+        "memory-prune/plan.mjs#planAction",
+        "memory-prune/apply.mjs#gateOf",
+        "memory-prune/apply.mjs#preflightPlan"
+      ],
+      "propertyTests": [
+        "tests/formal/mem5-fp.test.mjs > FP-1 uncertain-never-invalidated > FP-1 planAction: isInval ⇔ fact ∧ ¬giu ∧ (tatKe ∨ ok ∧ (tam ∨ tat))",
+        "tests/formal/mem5-fp.test.mjs > FP-1 uncertain-never-invalidated > FP-1 planAction: nodec ∧ nhãn bền/không chắc ⇒ không invalidate",
+        "tests/formal/mem5-fp.test.mjs > FP-1 uncertain-never-invalidated > FP-1 kế hoạch ngẫu nhiên: fact bị tắt (trừ tat-ke) đều có mọi observation phụ thuộc là tam; không tat-ke ⇒ không observation không-tam bị cắt"
+      ]
+    },
+    "FP-2": {
+      "codeRefs": [
+        "memory-prune/apply.mjs#runApply",
+        "memory-prune/apply.mjs#runTargets",
+        "memory-prune/apply.mjs#verifyPlanForApply",
+        "memory-prune/apply.mjs#preflightPlan"
+      ],
+      "propertyTests": [
+        "tests/formal/mem5-fp.test.mjs > FP-2 drift-stops-before-write (kiểm tra lại trước PATCH) > FP-2 không có tiêm thay đổi: mọi mục nhận đúng một PATCH",
+        "tests/formal/mem5-fp.test.mjs > FP-2 drift-stops-before-write (kiểm tra lại trước PATCH) > FP-2 đổi nội dung mục d giữa chừng: chỉ các mục < d nhận PATCH; mục d và sau không đổi",
+        "tests/formal/mem5-fp.test.mjs > FP-2 drift-stops-before-write (kiểm tra lại trước PATCH) > FP-2 kiểm tra trước đã không khớp (sửa nội dung trước khi chạy): 0 PATCH",
+        "tests/formal/mem5-fp.test.mjs > FP-2 drift-stops-before-write (kiểm tra lại trước PATCH) > FP-2 kế hoạch bị sửa: 0 PATCH, 0 request"
+      ]
+    },
+    "FP-3": {
+      "codeRefs": [
+        "memory-prune/apply.mjs#runTargets",
+        "memory-prune/apply.mjs#runApply",
+        "memory-prune/journal.mjs#openJournal"
+      ],
+      "propertyTests": [
+        "tests/formal/mem5-fp.test.mjs > FP-3 crash-resume-converges (ngắt tại mọi điểm, chạy lại) > FP-3 ngắt tại bước k bất kỳ rồi chạy lại: trạng thái cuối bằng chạy trọn; mỗi mục tối đa một PATCH hiệu lực; lần ba không PATCH",
+        "tests/formal/mem5-fp.test.mjs > FP-3 crash-resume-converges (ngắt tại mọi điểm, chạy lại) > FP-3 lỗi mạng hoặc 5xx tại một mục rồi chạy lại: trạng thái cuối bằng chạy trọn"
+      ]
+    },
+    "FP-5": {
+      "codeRefs": [
+        "memory-prune/hindsight-memories.mjs#createMemoryWriter",
+        "memory-prune/hindsight-memories.mjs#assertPrunableBank",
+        "memory-prune/apply.mjs#runApply"
+      ],
+      "propertyTests": [
+        "tests/formal/mem5-fp.test.mjs > FP-5 write-boundary (đường áp dụng: PATCH chỉ state/reason, bank được phép) > FP-5 writer: bank được phép chỉ phát PATCH với đúng khoá state/reason",
+        "tests/formal/mem5-fp.test.mjs > FP-5 write-boundary (đường áp dụng: PATCH chỉ state/reason, bank được phép) > FP-5 writer: bank ngoài tập bị từ chối trước mọi request",
+        "tests/formal/mem5-fp.test.mjs > FP-5 write-boundary (đường áp dụng: PATCH chỉ state/reason, bank được phép) > FP-5 đợt áp dụng trọn: mọi request là GET hoặc PATCH, PATCH chỉ có khoá state/reason"
+      ]
+    },
+    "FP-4": {
+      "codeRefs": [
+        "memory-prune/restore.mjs#runRestore",
+        "memory-prune/restore.mjs#classifyForRestore",
+        "memory-prune/restore.mjs#journalScope",
+        "memory-prune/apply.mjs#runApply"
+      ],
+      "propertyTests": [
+        "tests/formal/mem5-fp.test.mjs > FP-4 restore-inverts-apply-and-matches-reason > FP-4 áp dụng rồi khôi phục cả đợt từ trạng thái sạch: trả về đúng valid ban đầu; khôi phục lần hai không PATCH",
+        "tests/formal/mem5-fp.test.mjs > FP-4 restore-inverts-apply-and-matches-reason > FP-4 trạng thái hỗn hợp: chỉ mục của nhật ký đang tắt bởi đợt được về valid; mục khác và mục ngoài nhật ký giữ nguyên; khôi phục lần hai không đổi gì",
+        "tests/formal/mem5-fp.test.mjs > FP-4 restore-inverts-apply-and-matches-reason > FP-4 mọi PATCH khôi phục có reason là mã khôi phục của đúng đợt, và state valid"
+      ]
+    }
+  },
+  "tests": [
+    "tests/formal/mem5-fp.test.mjs",
+    "tests/memory-prune/apply-loop.test.mjs",
+    "tests/memory-prune/apply-prechecks.test.mjs",
+    "tests/memory-prune/classify.test.mjs",
+    "tests/memory-prune/curate-writer.test.mjs",
+    "tests/memory-prune/dry-run.test.mjs",
+    "tests/memory-prune/hindsight-memories.test.mjs",
+    "tests/memory-prune/lock.test.mjs",
+    "tests/memory-prune/plan.test.mjs",
+    "tests/memory-prune/restore.test.mjs",
+    "tests/memory-prune/sample.test.mjs"
+  ]
+}
