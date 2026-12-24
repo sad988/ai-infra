@@ -13,6 +13,7 @@ import hashlib
 import http.client
 import json
 import os
+import random
 import re
 import sqlite3
 import subprocess
@@ -341,6 +342,22 @@ CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
 LIVE = "NOT EXISTS (SELECT 1 FROM notes s WHERE s.supersedes = n.id)"
 
 
+def _enable_wal(db):
+    """Chuyển sang WAL. SQLite không áp dụng busy_timeout cho việc đổi chế độ nhật ký,
+    nên khi nhiều tiến trình cùng tạo kho mới thì phải thử lại; đọc lại chế độ mỗi lượt."""
+    deadline = time.monotonic() + 15
+    while True:
+        try:
+            if db.execute("PRAGMA journal_mode").fetchone()[0] == "wal":
+                return
+            db.execute("PRAGMA journal_mode=WAL")
+            return
+        except sqlite3.OperationalError as e:
+            if "locked" not in str(e) or time.monotonic() > deadline:
+                raise
+            time.sleep(random.uniform(0.01, 0.05))
+
+
 class Store:
     def __init__(self, path=None):
         self.path = path or db_path()
@@ -350,8 +367,7 @@ class Store:
             self.db = sqlite3.connect(self.path, timeout=15, isolation_level=None)
             self.db.row_factory = sqlite3.Row
             self.db.execute("PRAGMA busy_timeout=15000")
-            if self.db.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
-                self.db.execute("PRAGMA journal_mode=WAL")
+            _enable_wal(self.db)
             # "Đã ghi" nghĩa là đã xuống đĩa.
             self.db.execute("PRAGMA synchronous=FULL")
             if self.db.execute("PRAGMA user_version").fetchone()[0] < 1:
@@ -1155,6 +1171,882 @@ def nested_repos(root, depth=3):
             d for d in dirs if d != "node_modules" and not d.startswith("."))
 
 
+# --------------------------------------------------------------------------- #
+# mem stats: đọc transcript Claude Code (chỉ đọc, theo từng dòng)
+# --------------------------------------------------------------------------- #
+EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
+MEM_TOOL_PREFIX = "mcp__mem__"
+MEM_NOTE_TOOL = "mcp__mem__note"
+CLI_NOTE_RE = re.compile(r"(?:^|[\s;&|(/])mem(?:\.py)?\s+note\s")
+NOTE_OK_RE = re.compile(r"Đã ghi #(\d+)")
+JOURNAL_NAME = "journal.jsonl"
+
+
+def parse_when(text):
+    """Đổi YYYY-MM-DD hoặc ISO 8601 thành epoch giây (số nguyên).
+
+    Ngày trần và ISO thiếu múi giờ là giờ máy; hậu tố Z và độ lệch (+07:00)
+    được tôn trọng. Chuỗi sai định dạng thì ném ValueError (người gọi quyết
+    định mã thoát)."""
+    s = (text or "").strip()
+    if s[-1:] in ("Z", "z"):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = datetime.datetime.fromisoformat(s)
+    except ValueError:
+        raise ValueError(f"không đọc được mốc giờ {text!r}")
+    return int(dt.timestamp())
+
+
+def note_number(text):
+    """N trong 'Đã ghi #N'; None nếu không có hoặc quá dài để là số hợp lệ."""
+    m = NOTE_OK_RE.search(text)
+    if not m or len(m.group(1)) > 18:
+        return None
+    return int(m.group(1))
+
+
+def claude_projects_root():
+    return os.environ.get("MEM_CLAUDE_PROJECTS") or home(".claude", "projects")
+
+
+def iter_transcripts(root, errors=None):
+    """Duyệt mọi *.jsonl dưới root, không bỏ file theo mtime.
+
+    Trả (đường dẫn, loại, mã). Loại: 'chinh' (<dự án>/<sid>.jsonl), 'phu'
+    (có thành phần subagents; mã là '<sid cha>/<tên file>'), 'khong' (không
+    phân loại được). Bỏ mọi journal.jsonl ở mọi độ sâu."""
+    def failed(err):
+        if errors is not None:
+            errors.append(err.filename)
+
+    for here, dirs, files in os.walk(root, onerror=failed):
+        dirs.sort()
+        for name in sorted(files):
+            if not name.endswith(".jsonl") or name == JOURNAL_NAME:
+                continue
+            path = os.path.join(here, name)
+            parts = os.path.relpath(path, root).split(os.sep)
+            if len(parts) == 2:
+                yield path, "chinh", name[:-len(".jsonl")]
+            elif "subagents" in parts[:-1] and parts.index("subagents") >= 1:
+                i = parts.index("subagents")
+                yield path, "phu", f"{parts[i - 1]}/{name}"
+            else:
+                yield path, "khong", "/".join(parts)
+
+
+def _blocks(rec):
+    msg = rec.get("message")
+    content = msg.get("content") if isinstance(msg, dict) else None
+    if not isinstance(content, list):
+        return []
+    return [b for b in content if isinstance(b, dict)]
+
+
+def _result_text(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(b.get("text", "") for b in content
+                         if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str))
+    return ""
+
+
+def scan_transcript(path):
+    """Quét một transcript theo dòng nhị phân; không đọc cả file vào bộ nhớ.
+
+    Trả dict:
+      events: theo thứ tự file, mỗi phần tử một trong
+        ("tool", ts, tên)                  mọi lượt tool (sửa file: tên thuộc EDIT_TOOLS)
+        ("compact", ts)                    nén ngữ cảnh
+        ("note_call", ts, 'mcp'|'cli', id) lời gọi ghi chú (qua MCP hoặc CLI `mem note`)
+        ("note_res", ts, id, N|None)       kết quả của lời gọi đó; N là số ghi chú đã xác nhận
+      cwd: cwd đầu tiên thấy trong file, hoặc None.
+      partial: True khi dòng cuối không có xuống dòng và không đọc được (đang ghi dở).
+      bad_lines, dup_tool_ids, tool_no_id, no_ts, unreadable: bộ đếm.
+    Dòng hỏng có xuống dòng bị bỏ qua và được đếm; nội dung không bao giờ làm
+    hàm ném lỗi. Mốc giờ thiếu thì lấy mốc của bản ghi đã đọc gần nhất."""
+    out = {"events": [], "cwd": None, "partial": False, "bad_lines": 0,
+           "dup_tool_ids": 0, "tool_no_id": 0, "no_ts": 0, "unreadable": 0}
+    ev = out["events"]
+    seen = set()       # mã tool_use đã thấy trong file (khử trùng)
+    pending = set()    # mã lời gọi ghi chú chưa có kết quả
+    last_ts = None
+
+    miss = [False]
+
+    def emit(*fields):
+        if last_ts is None:
+            miss[0] = True
+        else:
+            ev.append((fields[0], last_ts, *fields[1:]))
+
+    try:
+        f = open(path, "rb")
+    except OSError:
+        out["unreadable"] = 1
+        return out
+    with f:
+        try:
+            for raw in f:
+                s = raw.strip()
+                if not s:
+                    continue
+                has_nl = raw.endswith(b"\n")
+                # Lọc rẻ bằng chuỗi con; dòng không qua lọc chỉ kiểm hình dạng.
+                cand = (b'"tool_use"' in s or b"compact_boundary" in s
+                        or (out["cwd"] is None and b'"cwd"' in s)
+                        or (pending and b'"tool_result"' in s))
+                rec = None
+                if cand:
+                    try:
+                        rec = json.loads(s)
+                    except ValueError:
+                        rec = None
+                elif s.startswith(b"{") and s.endswith(b"}"):
+                    continue
+                if not isinstance(rec, dict):
+                    if has_nl:
+                        out["bad_lines"] += 1
+                    else:
+                        out["partial"] = True
+                    continue
+                if out["cwd"] is None and isinstance(rec.get("cwd"), str) and rec["cwd"]:
+                    out["cwd"] = rec["cwd"]
+                ts_raw = rec.get("timestamp")
+                if isinstance(ts_raw, str):
+                    try:
+                        last_ts = parse_when(ts_raw)
+                    except ValueError:
+                        pass
+                typ = rec.get("type")
+                if typ == "system" and rec.get("subtype") == "compact_boundary":
+                    emit("compact")
+                elif typ == "assistant":
+                    for blk in _blocks(rec):
+                        if blk.get("type") != "tool_use":
+                            continue
+                        name = blk.get("name") if isinstance(blk.get("name"), str) else ""
+                        tid = blk.get("id")
+                        if isinstance(tid, str) and tid:
+                            if tid in seen:
+                                out["dup_tool_ids"] += 1
+                                continue
+                            seen.add(tid)
+                        else:
+                            tid = None
+                            out["tool_no_id"] += 1
+                        emit("tool", name)
+                        src = None
+                        if name == MEM_NOTE_TOOL:
+                            src = "mcp"
+                        elif name == "Bash" and isinstance(blk.get("input"), dict):
+                            cmd = blk["input"].get("command")
+                            if isinstance(cmd, str) and CLI_NOTE_RE.search(cmd):
+                                src = "cli"
+                        if src:
+                            if tid:
+                                pending.add(tid)
+                            emit("note_call", src, tid)
+                elif typ == "user":
+                    for blk in _blocks(rec):
+                        if blk.get("type") != "tool_result":
+                            continue
+                        tid = blk.get("tool_use_id")
+                        if not isinstance(tid, str) or tid not in pending:
+                            continue
+                        pending.discard(tid)
+                        n = None
+                        if blk.get("is_error") in (None, False):
+                            n = note_number(_result_text(blk.get("content")))
+                        emit("note_res", tid, n)
+                if miss[0]:  # đếm mỗi bản ghi thiếu mốc giờ một lần
+                    out["no_ts"] += 1
+                    miss[0] = False
+        except OSError:
+            out["unreadable"] = 1
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# mem stats, phần 2: số (a) tỷ lệ ghi chú và (b) nén -> sửa file
+# --------------------------------------------------------------------------- #
+G3_MIN_TOOLS = 20
+G3_TARGET = (3, 10)          # 30%: 10 * tử số >= 3 * mẫu số là đạt
+CLI_MATCH_SECONDS = 300
+RECENT_SECONDS = HOUR
+G3_NOT_YET = "chưa kết luận"
+G3_PASS = "đạt"
+G3_FAIL = "chưa đạt"
+
+
+def median(xs):
+    """Trung bình của hai phần tử giữa khi đã sắp; None khi danh sách rỗng."""
+    if not xs:
+        return None
+    s = sorted(xs)
+    n = len(s)
+    return (s[(n - 1) // 2] + s[n // 2]) / 2
+
+
+def note_rate(sessions):
+    """sessions: (số lượt tool trong khoảng, có ghi chú xác nhận trong khoảng).
+    Trả (tử số, mẫu số): mẫu số là phiên có từ G3_MIN_TOOLS lượt tool."""
+    num = den = 0
+    for tools, noted in sessions:
+        if tools >= G3_MIN_TOOLS:
+            den += 1
+            if noted:
+                num += 1
+    return num, den
+
+
+def compaction_gaps(seq):
+    """seq theo thứ tự file, mỗi phần tử một ký hiệu:
+    'T' lượt tool không sửa file, 'E' lượt sửa file, 'C' nén trong khoảng đo,
+    'c' nén ngoài khoảng đo. Với mỗi 'C' trả về một kết quả:
+      ('measured', n)     n lượt 'T' rồi tới một 'E' (n không tính lượt sửa)
+      ('recompacted', None) gặp nén kế tiếp (C hoặc c) trước khi sửa file
+      ('eof', None)       hết file trước khi sửa file
+    Mỗi đoạn giữa hai nén được quét đúng một lần nên độ phức tạp là O(độ dài)."""
+    out = []
+    for i, k in enumerate(seq):
+        if k != "C":
+            continue
+        n = 0
+        res = ("eof", None)
+        for j in range(i + 1, len(seq)):
+            x = seq[j]
+            if x == "T":
+                n += 1
+                continue
+            res = ("measured", n) if x == "E" else ("recompacted", None)
+            break
+        out.append(res)
+    return out
+
+
+def g3_verdict(since, until, e, num, den):
+    """Kết luận mốc G3 (30%). Trả None khi không đo được, nếu không thì một
+    trong G3_NOT_YET, G3_PASS, G3_FAIL. e là mốc E (epoch giây) hoặc None."""
+    if e is None or until <= e or den == 0:
+        return None
+    if since < e:
+        return G3_NOT_YET
+    return G3_PASS if G3_TARGET[1] * num >= G3_TARGET[0] * den else G3_FAIL
+
+
+def open_kho_ro(path=None):
+    """Mở kho chỉ đọc (mode=ro); không tạo kho, không chạy Store(). None nếu không đọc được."""
+    path = path or db_path()
+    if not os.path.isfile(path):
+        return None
+    try:
+        con = sqlite3.connect("file:" + urllib.parse.quote(os.path.realpath(path)) + "?mode=ro",
+                              uri=True, timeout=5)
+        con.execute("SELECT 1 FROM notes LIMIT 1").fetchall()
+    except sqlite3.Error:
+        return None
+    return con
+
+
+def kho_note(con, nid):
+    """(created, project) của ghi chú nid trong kho, hoặc None."""
+    if con is None:
+        return None
+    try:
+        row = con.execute("SELECT created, project FROM notes WHERE id=?", (nid,)).fetchone()
+    except sqlite3.Error:
+        return None
+    return (row[0], row[1]) if row else None
+
+
+def resolve_project(cwd, registry, place_cache, note_project):
+    """Tên dự án của một phiên, theo thứ tự: cwd nằm dưới gốc dự án; thư mục
+    còn tồn tại thì suy từ Place; ghi chú xác nhận trong kho; còn lại None."""
+    if cwd:
+        real = os.path.realpath(cwd)
+        hits = [p for p in registry.get("projects", []) if under(real, p["root"])]
+        if hits:
+            return max(hits, key=lambda p: len(p["root"]))["name"]
+        if os.path.isdir(real):
+            if real not in place_cache:
+                place_cache[real] = Place(real, registry)
+            if place_cache[real].project:
+                return place_cache[real].project["name"]
+    return note_project
+
+
+def read_transcript(path, kind, sid):
+    r = scan_transcript(path)
+    try:
+        r["mtime"] = os.stat(path).st_mtime
+    except OSError:
+        r["mtime"] = None
+    r.update(path=path, kind=kind, sid=sid)
+    return r
+
+
+def _window_events(s, since, until):
+    return [e for e in s["events"] if since <= e[1] < until]
+
+
+def measure_claude(root, since, until, project=None, kho=None, registry=None, now_ts=None):
+    """Đo số (a) và (b) trên mọi transcript dưới root. Chỉ đọc; không in gì.
+
+    since, until: epoch giây, khoảng nửa mở [since, until).
+    project: tên dự án để lọc (None là tất cả). kho: kết nối chỉ đọc tới mem.db
+    hoặc None khi không đọc được. Trả dict; các số không đo được có value None
+    kèm reason."""
+    registry = registry if registry is not None else load_registry()
+    now_ts = now() if now_ts is None else now_ts
+    dir_errors = []
+    sessions = [read_transcript(p, k, s) for p, k, s in iter_transcripts(root, dir_errors)]
+
+    # Mốc E: lượt tool mcp__mem__* sớm nhất trong mọi file, không lọc khoảng hay dự án.
+    e_ts = None
+    for s in sessions:
+        for ev in s["events"]:
+            if ev[0] == "tool" and ev[2].startswith(MEM_TOOL_PREFIX):
+                if e_ts is None or ev[1] < e_ts:
+                    e_ts = ev[1]
+
+    place_cache, missing = {}, []
+    confirmed_all = set()    # mã ghi chú mà transcript xác nhận (mọi thời điểm)
+    for s in sessions:
+        s["tools_w"] = 0
+        s["mem_w"] = False
+        s["noted_w"] = False
+        s["unresolved_w"] = 0
+        s["cli_unv_w"] = 0
+        s["project"] = None
+        s["first_ts"] = min((ev[1] for ev in s["events"]), default=None)
+        calls, results = {}, {}
+        for ev in s["events"]:
+            if ev[0] == "note_call":
+                calls[ev[3]] = ev[2]
+            elif ev[0] == "note_res":
+                results[ev[2]] = (ev[1], ev[3])
+        for ev in s["events"]:
+            if ev[0] == "note_res" and ev[3] is not None:
+                confirmed_all.add(ev[3])
+        for ev in _window_events(s, since, until):
+            if ev[0] == "tool":
+                s["tools_w"] += 1
+                if ev[2].startswith(MEM_TOOL_PREFIX):
+                    s["mem_w"] = True
+            elif ev[0] == "note_call" and (ev[3] is None or ev[3] not in results):
+                s["unresolved_w"] += 1
+        # Dự án của phiên: ghi chú xác nhận ở bất kỳ thời điểm nào (không chỉ trong khoảng).
+        note_proj = None
+        for tid, (ts, n) in results.items():
+            src = calls.get(tid)
+            if n is None or src not in ("mcp", "cli"):
+                continue
+            row = kho_note(kho, n)
+            ok = row is not None and abs(row[0] - ts) <= CLI_MATCH_SECONDS if src == "cli" else True
+            if ok and row is not None and note_proj is None:
+                note_proj = row[1]
+            if not (since <= ts < until):
+                continue
+            if not ok:  # ghi chú CLI không đối chiếu được với kho
+                s["cli_unv_w"] += 1
+                continue
+            s["noted_w"] = True
+            if kho is not None and src == "mcp" and row is None:
+                missing.append((s, n, ts))
+        if project is not None:
+            s["project"] = resolve_project(s["cwd"], registry, place_cache, note_proj)
+
+    def in_scope(s):
+        return project is None or s["project"] == project
+
+    cli_unverified = sum(s["cli_unv_w"] for s in sessions if in_scope(s))
+    out = {"since": since, "until": until, "now": now_ts, "project": project,
+           "E": e_ts, "files": {k: 0 for k in ("chinh", "phu", "khong")}, "unreadable": 0,
+           "bad_lines": 0, "partial": 0, "dup_tool_ids": 0, "tool_no_id": 0, "no_ts": 0,
+           "cli_unverified": cli_unverified, "unreadable_dirs": len(dir_errors),
+           "missing_notes": ([(x["sid"], n, ts) for x, n, ts in missing if in_scope(x)]
+                             if kho is not None else None)}
+    for s in sessions:
+        out["files"][s["kind"]] += 1
+        out["unreadable"] += s["unreadable"]
+        out["bad_lines"] += s["bad_lines"]
+        out["partial"] += int(s["partial"])
+        out["dup_tool_ids"] += s["dup_tool_ids"]
+        out["tool_no_id"] += s["tool_no_id"]
+        out["no_ts"] += s["no_ts"]
+
+    active = [s for s in sessions if s["kind"] in ("chinh", "phu") and s["tools_w"] > 0]
+    out["sessions_unknown_project"] = (sum(1 for s in active if s["project"] is None)
+                                       if project is not None else None)
+    out["unresolved_sessions"] = sum(1 for s in active if s["unresolved_w"] and in_scope(s))
+
+    # (a) tỷ lệ phiên có ghi chú, tách phiên chính và phiên phụ.
+    a = {}
+    for group in ("chinh", "phu"):
+        mine = [s for s in active if s["kind"] == group and in_scope(s)]
+        num, den = note_rate([(s["tools_w"], s["noted_w"]) for s in mine])
+        den_sessions = [s for s in mine if s["tools_w"] >= G3_MIN_TOOLS]
+        a[group] = {
+            "num": num, "den": den,
+            "value": num / den if den else None,
+            "reason": None if den else f"không có phiên nào đủ {G3_MIN_TOOLS} lượt tool trong khoảng",
+            "with_mem": sum(1 for s in den_sessions if s["mem_w"]),
+            "opened_before_E": (sum(1 for s in den_sessions if s["first_ts"] < e_ts)
+                                if e_ts is not None else None),
+        }
+    not_attached = e_ts is None or until <= e_ts
+    for group in ("chinh", "phu"):
+        if not_attached:  # rule 1: chưa gắn mem trong khoảng thì cả (a) không đo được
+            a[group]["value"], a[group]["reason"] = None, "mem chưa được gắn trong khoảng đo"
+    g3 = g3_verdict(since, until, e_ts, a["chinh"]["num"], a["chinh"]["den"])
+    if g3 is None:
+        g3_reason = a["chinh"]["reason"] or "mem chưa được gắn trong khoảng đo"
+    else:
+        g3_reason = None
+    a["g3"], a["g3_reason"] = g3, g3_reason
+    a["warning"] = bool(e_ts is not None and since < e_ts < until)
+    out["a"] = a
+
+    # Ba số không nối được và ghi chú của claude trong kho không có trong transcript.
+    unlinked = {"claude_notes_not_in_transcripts": {"value": None, "reason": "kho không đọc được"}}
+    if kho is not None:
+        try:
+            rows = kho.execute("SELECT id, project FROM notes WHERE author LIKE 'claude%' "
+                               "AND created >= ? AND created < ?", (since, until)).fetchall()
+            unlinked["claude_notes_not_in_transcripts"] = {
+                "value": sum(1 for nid, proj in rows if nid not in confirmed_all
+                             and (project is None or proj == project)), "reason": None}
+        except sqlite3.Error as e:
+            unlinked["claude_notes_not_in_transcripts"] = {"value": None, "reason": f"kho lỗi: {e}"}
+    unlinked["sessions_calls_without_result"] = {"value": out["unresolved_sessions"], "reason": None}
+    unlinked["sessions_unknown_project"] = (
+        {"value": out["sessions_unknown_project"], "reason": None} if project is not None
+        else {"value": None, "reason": "không lọc theo dự án (--project)"})
+    out["unlinked"] = unlinked
+
+    # (b) nén ngữ cảnh -> lượt sửa file kế tiếp.
+    gaps = {"chinh": [], "phu": []}
+    tail = {"chinh": {"recompacted": 0, "eof": 0, "eof_recent": 0},
+            "phu": {"recompacted": 0, "eof": 0, "eof_recent": 0}}
+    for s in sessions:
+        if s["kind"] not in gaps or not in_scope(s):
+            continue
+        seq = []
+        for ev in s["events"]:
+            if ev[0] == "tool":
+                seq.append("E" if ev[2] in EDIT_TOOLS else "T")
+            elif ev[0] == "compact":
+                seq.append("C" if since <= ev[1] < until else "c")
+        for kind, n in compaction_gaps(seq):
+            if kind == "measured":
+                gaps[s["kind"]].append(n)
+            elif kind == "recompacted":
+                tail[s["kind"]]["recompacted"] += 1
+            else:
+                tail[s["kind"]]["eof"] += 1
+                if s["mtime"] is not None and s["mtime"] >= now_ts - RECENT_SECONDS:
+                    tail[s["kind"]]["eof_recent"] += 1
+    allm = gaps["chinh"] + gaps["phu"]
+    b = {"median": median(allm), "chinh": median(gaps["chinh"]), "phu": median(gaps["phu"]),
+         "n": len(allm), "n_chinh": len(gaps["chinh"]), "n_phu": len(gaps["phu"]),
+         "tail": tail,
+         "reason": None if allm else "không có lần nén nào có lượt sửa file trong khoảng"}
+    out["b"] = b
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# mem stats, phần 3: số (c) an toàn, (d) đếm ghi chú, đầu ra và lệnh
+# --------------------------------------------------------------------------- #
+STATS_HS_PAGE = 200
+STATS_HS_MAX_PAGES = 50
+STATS_HS_CALL = 5        # giây cho mỗi lượt GET
+STATS_HS_TOTAL = 20      # giây cho cả lệnh
+STATS_LIST_CAP = 10      # số mã tối đa in ra cho mỗi nhóm
+ID_CUT = 80              # mỗi mã cắt ở 80 ký tự
+REASON_CUT = 200
+G4_MAX = 16
+G4_BASELINE = 21
+DOC_MAIN_PREFIXES = ("wm:", "mem3-")
+
+
+def leaf(value, reason=None):
+    """Số đo: value là số/chuỗi, hoặc None kèm lý do khi không đo được."""
+    if value is not None:
+        return {"value": value, "reason": None}
+    return {"value": None, "reason": reason or "không rõ"}
+
+
+def fmt_ts(ts):
+    if ts is None:
+        return None
+    return datetime.datetime.fromtimestamp(ts).astimezone().isoformat(timespec="seconds")
+
+
+def cut_id(text):
+    return text[:ID_CUT]
+
+
+def hs_epoch(text):
+    """created_at của Hindsight: thiếu múi giờ là UTC. None nếu không đọc được."""
+    if not isinstance(text, str) or not text.strip():
+        return None
+    s = text.strip()
+    if s[-1:] in ("Z", "z"):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = datetime.datetime.fromisoformat(s)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    return int(dt.timestamp())
+
+
+def hs_call(registry, path, deadline):
+    """Một lượt GET tới Hindsight, hạn min(5 giây, thời gian còn lại của cả lệnh)."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise HindsightError("hết 20 giây tổng cho Hindsight")
+    return hindsight(registry, "GET", path, timeout=min(STATS_HS_CALL, remaining))
+
+
+def hs_documents(registry, bank, deadline):
+    """Lật trang tài liệu của một bank bằng GET, tối đa STATS_HS_MAX_PAGES trang.
+
+    Trả dict: docs [(id, epoch|None)], complete, capped, reason. Dừng khi trang
+    rỗng, hoặc khi offset đã đạt total (nếu có total). Chạm trần thì capped=True."""
+    docs, offset, pages = [], 0, 0
+    while True:
+        if pages >= STATS_HS_MAX_PAGES:
+            return {"docs": docs, "complete": False, "capped": True,
+                    "reason": f"chạm trần {STATS_HS_MAX_PAGES} trang"}
+        try:
+            body = hs_call(registry, f"/{quote(bank)}/documents?limit={STATS_HS_PAGE}&offset={offset}", deadline)
+        except HindsightError as e:
+            return {"docs": docs, "complete": False, "capped": False, "reason": str(e)[:REASON_CUT]}
+        items = body.get("items") if isinstance(body, dict) else None
+        if not isinstance(items, list):
+            return {"docs": docs, "complete": False, "capped": False,
+                    "reason": "Hindsight trả danh sách tài liệu sai dạng"}
+        pages += 1
+        for d in items:
+            if isinstance(d, dict) and isinstance(d.get("id"), str):
+                docs.append((d["id"], hs_epoch(d.get("created_at"))))
+        if not items:
+            return {"docs": docs, "complete": True, "capped": False, "reason": None}
+        offset += len(items)
+        total = body.get("total")
+        if isinstance(total, int) and not isinstance(total, bool) and offset >= total:
+            return {"docs": docs, "complete": True, "capped": False, "reason": None}
+
+
+def project_banks(registry, project):
+    """Bank của dự án (có thể rỗng); None khi không lọc theo dự án."""
+    if project is None:
+        return None
+    return {p.get("bank") for p in registry.get("projects", [])
+            if p.get("name") == project and p.get("bank")}
+
+
+def measure_hindsight(registry, since, until, deadline, project=None):
+    """Số (c) lấy từ Hindsight, chỉ GET. Hindsight tắt thì mọi số là không đo được.
+
+    Có project: tài liệu ngoài đường chính và tài liệu lỗi ngày chỉ đếm ở bank của dự án.
+    Bank không có trong bảng dự án luôn là toàn bộ bank Hindsight."""
+    known = {p.get("bank") for p in registry.get("projects", []) if p.get("bank")}
+    known |= set(registry.get("known_banks", []))
+    scope = project_banks(registry, project)
+    empty = {"banks": {}, "unknown": leaf(None), "outside": leaf(None), "bad_date": leaf(None),
+             "at_least": False, "scope": "không có bank Hindsight"}
+    try:
+        body = hs_call(registry, "", deadline)
+    except HindsightError as e:
+        why = str(e)[:REASON_CUT]
+        return dict(empty, unknown=leaf(None, why), outside=leaf(None, why), bad_date=leaf(None, why))
+    raw = body.get("banks") if isinstance(body, dict) else None
+    if not isinstance(raw, list):
+        why = "Hindsight trả danh sách bank sai dạng"
+        return dict(empty, unknown=leaf(None, why), outside=leaf(None, why), bad_date=leaf(None, why))
+    names = sorted({b["bank_id"] for b in raw if isinstance(b, dict) and isinstance(b.get("bank_id"), str)})
+    unknown = leaf([b for b in names if b not in known])
+    if scope is not None and not scope:
+        why = f"dự án {project} không có bank trong bảng dự án"
+        return dict(empty, unknown=unknown, outside=leaf(None, why), bad_date=leaf(None, why),
+                    scope="dự án " + project)
+    scanned = [b for b in names if scope is None or b in scope]
+    per = {}
+    for bank in scanned:
+        res = hs_documents(registry, bank, deadline)
+        main = [(i, ts) for i, ts in res["docs"] if not i.startswith(DOC_MAIN_PREFIXES)]
+        outside = [i for i, ts in main if ts is not None and since <= ts < until]
+        # Tài liệu có created_at không đọc được không đặt được vào khoảng: đếm riêng, mọi thời điểm.
+        bad = [i for i, ts in main if ts is None]
+        per[bank] = {"in_table": bank in known, "complete": res["complete"], "capped": res["capped"],
+                     "reason": res["reason"], "outside": len(outside),
+                     "ids": [cut_id(i) for i in outside[:STATS_LIST_CAP]],
+                     "bad_date": len(bad), "bad_date_ids": [cut_id(i) for i in bad[:STATS_LIST_CAP]]}
+    # Chạm trần cho ra cận dưới "ít nhất N"; hết giờ hoặc lỗi thì không đo được.
+    unfinished = [b for b, r in per.items() if not r["complete"] and not r["capped"]]
+    if unfinished:
+        why = "chưa quét xong: " + "; ".join(f"{b} ({per[b]['reason']})" for b in unfinished)
+        outside, bad_date = leaf(None, why), leaf(None, why)
+    else:
+        outside = leaf(sum(r["outside"] for r in per.values()))
+        bad_date = leaf(sum(r["bad_date"] for r in per.values()))
+    return {"banks": per, "unknown": unknown, "outside": outside, "bad_date": bad_date,
+            "at_least": any(r["capped"] for r in per.values()),
+            "scope": ("dự án " + project + " (bank " + ", ".join(sorted(scope)) + ")")
+                     if scope is not None else "toàn bộ bank Hindsight"}
+
+
+def count_failed_promos(kho, since, until, project=None):
+    rows = kho.execute("SELECT id FROM promos WHERE state='failed' AND updated >= ? AND updated < ? "
+                       "AND (? IS NULL OR project = ?) ORDER BY id", (since, until, project, project)).fetchall()
+    return [r[0] for r in rows]
+
+
+def count_notes(kho, since, until, project=None):
+    """(d): số ghi chú còn trong kho theo agent (phần trước '/' hoặc '#' của tác giả) và loại."""
+    rows = kho.execute("SELECT author, kind, COUNT(*) FROM notes WHERE created >= ? AND created < ? "
+                       "AND (? IS NULL OR project = ?) GROUP BY author, kind",
+                       (since, until, project, project)).fetchall()
+    by_agent, by_kind = {}, {}
+    for author, kind, n in rows:
+        agent = re.split(r"[/#]", author or "")[0] or "(không rõ)"
+        by_agent[agent] = by_agent.get(agent, 0) + n
+        by_kind[kind] = by_kind.get(kind, 0) + n
+    return {"by_agent": dict(sorted(by_agent.items())), "by_kind": dict(sorted(by_kind.items()))}
+
+
+def _rate(r):
+    return {"value": r["value"], "reason": r["reason"], "num": r["num"], "den": r["den"],
+            "with_mem": r["with_mem"],
+            "opened_before_E": (leaf(r["opened_before_E"]) if r["opened_before_E"] is not None
+                                else leaf(None, "chưa có mốc E"))}
+
+
+def build_stats(root, since, until, project=None, registry=None, kho_path=None,
+                now_ts=None, hs_total=STATS_HS_TOTAL):
+    """Dựng toàn bộ báo cáo `mem stats`. Chỉ đọc; mọi số không đo được có lý do."""
+    registry = load_registry() if registry is None else registry
+    now_ts = now() if now_ts is None else now_ts
+    kho = open_kho_ro(kho_path)
+    try:
+        m = measure_claude(root, since, until, project=project, kho=kho, registry=registry, now_ts=now_ts)
+        hs = measure_hindsight(registry, since, until, time.monotonic() + hs_total, project)
+        if kho is not None:
+            promos = leaf(count_failed_promos(kho, since, until, project))
+            notes = count_notes(kho, since, until, project)
+            notes = {"value": notes, "reason": None}
+        else:
+            promos = leaf(None, "kho không đọc được")
+            notes = leaf(None, "kho không đọc được")
+    finally:
+        if kho is not None:
+            kho.close()
+
+    e_ts, a, b = m["E"], m["a"], m["b"]
+    miss = m["missing_notes"]
+    if miss is None:
+        lost = expired = leaf(None, "kho không đọc được")
+        lost_pairs = []
+    else:
+        lost_list = [(sid, n) for sid, n, ts in miss if ts >= now_ts - PURGE_AFTER]
+        lost = leaf(len(lost_list))
+        expired = leaf(len(miss) - len(lost_list))
+        lost_pairs = [{"session": sid, "note": n} for sid, n in lost_list]
+    g4 = None if b["median"] is None else ("đạt" if b["median"] <= G4_MAX else "chưa đạt")
+    unlinked = m["unlinked"]
+    rep = {
+        "since": fmt_ts(since) if since else None,
+        "until": fmt_ts(until),
+        "now": fmt_ts(now_ts),
+        "project": project,
+        "read": {
+            "files": m["files"],
+            "unreadable": leaf(m["unreadable"] + m["unreadable_dirs"]),
+            "bad_lines": leaf(m["bad_lines"]),
+            "partial": leaf(m["partial"]),
+            "dup_tool_ids": leaf(m["dup_tool_ids"]),
+            "tool_no_id": leaf(m["tool_no_id"]),
+            "no_ts": leaf(m["no_ts"]),
+        },
+        "a": {
+            "E": leaf(fmt_ts(e_ts), "chưa có lượt mcp__mem__ nào trong mọi transcript"),
+            "chinh": _rate(a["chinh"]),
+            "phu": _rate(a["phu"]),
+            "g3": leaf(a["g3"], a["g3_reason"]),
+            "g3_hint": f"chạy lại với --since {fmt_ts(e_ts)}" if a["g3"] == G3_NOT_YET else None,
+            "warning": a["warning"],
+            "cli_unverified": leaf(m["cli_unverified"]),
+            "unlinked": {
+                "sessions_calls_without_result": unlinked["sessions_calls_without_result"],
+                "claude_notes_not_in_transcripts": unlinked["claude_notes_not_in_transcripts"],
+                "sessions_unknown_project": unlinked["sessions_unknown_project"],
+            },
+        },
+        "b": {
+            "median": leaf(b["median"], b["reason"]),
+            "chinh": leaf(b["chinh"], "không có lần nén nào của phiên chính có lượt sửa file"),
+            "phu": leaf(b["phu"], "không có lần nén nào của phiên phụ có lượt sửa file"),
+            "n": leaf(b["n"]), "n_chinh": leaf(b["n_chinh"]), "n_phu": leaf(b["n_phu"]),
+            "tail": {g: {k: leaf(v) for k, v in t.items()} for g, t in b["tail"].items()},
+            "g4": leaf(g4, b["reason"]),
+            "g4_max": G4_MAX, "baseline": G4_BASELINE,
+        },
+        "c": {
+            "missing_in_store": {"lost": lost, "lost_pairs": lost_pairs, "expired_unknown": expired},
+            "failed_promos": promos,
+            "outside_docs": {"value": hs["outside"]["value"], "reason": hs["outside"]["reason"],
+                             "at_least": hs["at_least"]},
+            "bad_date_docs": hs["bad_date"],
+            "hindsight_scope": hs["scope"],
+            "unknown_banks": hs["unknown"],
+            "banks": {k: v for k, v in hs["banks"].items()},
+        },
+        "d": notes,
+        "scope": {
+            "note": "đếm ghi chú còn trong kho; ghi chú của luồng đã đóng quá 14 ngày đã bị xoá",
+            "E_rule": "E là lượt mcp__mem__ sớm nhất trong mọi transcript, không lọc theo khoảng hay dự án",
+        },
+    }
+    return rep
+
+
+def _lt(lf):
+    return f"không đo được: {lf['reason']}" if lf["value"] is None else str(lf["value"])
+
+
+def _rt(r):
+    if r["value"] is None:
+        return f"không đo được: {r['reason']}"
+    return f"{r['num']}/{r['den']} = {r['value'] * 100:.1f}%"
+
+
+def render_stats(r):
+    L = []
+    L.append(f"Khoảng đo: từ {r['since'] or 'đầu dữ liệu'} đến {r['until']} (không gồm mốc cuối); "
+             f"đo lúc {r['now']}")
+    L.append(f"Dự án: {r['project'] or 'tất cả'}. Chỉ đọc: không ghi vào kho, transcript hay Hindsight.")
+    rd = r["read"]
+    L.append(f"Transcript: {rd['files']['chinh']} phiên chính, {rd['files']['phu']} phiên phụ, "
+             f"{rd['files']['khong']} file không phân loại; không đọc được {_lt(rd['unreadable'])}; "
+             f"dòng hỏng {_lt(rd['bad_lines'])}; phiên đang ghi dở {_lt(rd['partial'])}; "
+             f"lượt tool trùng id {_lt(rd['dup_tool_ids'])}, thiếu id {_lt(rd['tool_no_id'])}, "
+             f"không có mốc giờ {_lt(rd['no_ts'])}.")
+    L.append("")
+    a = r["a"]
+    L.append(f"(a) Phiên có ghi chú (mốc G3: 30% phiên có từ {G3_MIN_TOOLS} lượt tool trở lên)")
+    L.append("  Cách nối: lời gọi tool note trong transcript; mã #N đối chiếu với kho. Ghi chú qua CLI "
+             "chỉ tính khi kho có N với giờ lệch không quá 300 giây.")
+    L.append(f"  Mốc E (lượt mem đầu tiên trong mọi transcript): {_lt(a['E'])}")
+    L.append(f"  Phiên chính: {_rt(a['chinh'])}")
+    L.append(f"    có gọi mem: {a['chinh']['with_mem']}; mở trước E: {_lt(a['chinh']['opened_before_E'])}")
+    L.append(f"  Phiên phụ (tham khảo, dùng chung luồng với phiên cha): {_rt(a['phu'])}")
+    L.append(f"    có gọi mem: {a['phu']['with_mem']}; mở trước E: {_lt(a['phu']['opened_before_E'])}")
+    if a["warning"]:
+        L.append("  Cảnh báo: khoảng đo gồm cả thời gian trước khi mem được gắn; tỷ lệ bị kéo xuống bởi các "
+                 "phiên trước E.")
+    g3 = a["g3"]
+    if g3["value"] is None:
+        L.append(f"  Kết luận G3: không đo được: {g3['reason']}")
+    elif g3["value"] == G3_NOT_YET:
+        L.append(f"  Kết luận G3: chưa kết luận: {a['g3_hint']}")
+    elif g3["value"] == G3_PASS:
+        L.append("  Kết luận G3: đạt mốc 30% (phiên chính)")
+    else:
+        L.append("  Kết luận G3: chưa đạt mốc 30% (phiên chính)")
+    L.append(f"  Ghi chú CLI không đối chiếu được: {_lt(a['cli_unverified'])}")
+    un = a["unlinked"]
+    L.append("  Không nối được:")
+    L.append(f"    phiên có lời gọi ghi chú nhưng lời gọi nào đó không có kết quả (đếm phiên): "
+             f"{_lt(un['sessions_calls_without_result'])}")
+    L.append(f"    phiên không xác định được dự án: {_lt(un['sessions_unknown_project'])}")
+    L.append(f"    ghi chú của claude trong kho mà transcript không có: "
+             f"{_lt(un['claude_notes_not_in_transcripts'])}")
+    L.append("")
+    b = r["b"]
+    L.append("(b) Nén ngữ cảnh → lượt sửa file kế tiếp (đếm lượt tool, không tính lượt sửa)")
+    L.append(f"  Trung vị gộp: {_lt(b['median'])} (n = {b['n']['value']}: phiên chính {b['n_chinh']['value']}, "
+             f"phiên phụ {b['n_phu']['value']})")
+    L.append(f"  Phiên chính: {_lt(b['chinh'])}; phiên phụ: {_lt(b['phu'])}")
+    g4 = b["g4"]
+    L.append(f"  Mốc G4 (tối đa {G4_MAX} lượt): " + (_lt(g4) if g4["value"] is None else g4["value"])
+             + f". Nền đo trước 24/12/2026: {G4_BASELINE}."
+             + (f" Mẫu nhỏ ({b['n']['value']} lần nén): kết luận chưa vững." if 0 < b["n"]["value"] < 10 else ""))
+    t = b["tail"]
+    L.append(f"  Nén tiếp trước khi sửa: chính {_lt(t['chinh']['recompacted'])}, phụ {_lt(t['phu']['recompacted'])}; "
+             f"hết file không sửa: chính {_lt(t['chinh']['eof'])}, phụ {_lt(t['phu']['eof'])} "
+             f"(trong đó file sửa trong một giờ qua, có thể còn chạy: chính {_lt(t['chinh']['eof_recent'])}, "
+             f"phụ {_lt(t['phu']['eof_recent'])}).")
+    L.append("")
+    c = r["c"]
+    mis = c["missing_in_store"]
+    L.append("(c) An toàn")
+    L.append(f"  Ghi chú báo đã lưu nhưng không có trong kho (mốc xác nhận trong 14 ngày): {_lt(mis['lost'])}")
+    for p in mis["lost_pairs"][:STATS_LIST_CAP]:
+        L.append(f"    phiên {p['session']} #{p['note']}")
+    L.append(f"  Cùng loại nhưng mốc xác nhận quá 14 ngày, không xác định (có thể đã hết hạn): "
+             f"{_lt(mis['expired_unknown'])}")
+    fp = c["failed_promos"]
+    ids = ", ".join(str(i) for i in (fp["value"] or [])[:STATS_LIST_CAP]) if fp["value"] is not None else ""
+    L.append(f"  Mục chuyển lên bị lỗi: " + (_lt(fp) if fp["value"] is None else f"{len(fp['value'])}"
+             + (f" (mã {ids})" if ids else "")))
+    od = c["outside_docs"]
+    if od["value"] is None:
+        L.append(f"  Tài liệu Hindsight ngoài đường chính: không đo được: {od['reason']}")
+    else:
+        pre = "ít nhất " if od["at_least"] else ""
+        L.append(f"  Tài liệu Hindsight ngoài đường chính (không bắt đầu bằng wm: hoặc mem3-), "
+                 f"trong khoảng, phạm vi {c['hindsight_scope']}: {pre}{od['value']}")
+    L.append(f"  Tài liệu ngoài đường chính có created_at không đọc được (không đặt được vào khoảng): "
+             f"{_lt(c['bad_date_docs'])}")
+    for bank, info in c["banks"].items():
+        if not info["complete"] and not info["capped"]:
+            L.append(f"    bank {bank}: không đo được: {info['reason']}")
+        elif info["outside"]:
+            pre = "ít nhất " if info["capped"] else ""
+            L.append(f"    bank {bank}: {pre}{info['outside']} (mã {', '.join(info['ids'])})")
+        if info.get("bad_date"):
+            L.append(f"    bank {bank}: {info['bad_date']} tài liệu created_at lỗi (mã {', '.join(info['bad_date_ids'])})")
+    L.append(f"  Bank không có trong bảng dự án: {_lt(c['unknown_banks'])}"
+             if c["unknown_banks"]["value"] is None
+             else f"  Bank không có trong bảng dự án: {', '.join(c['unknown_banks']['value']) or 'không có'}")
+    L.append("")
+    d = r["d"]
+    L.append("(d) Ghi chú trong kho (chỉ ghi chú còn trong kho)")
+    if d["value"] is None:
+        L.append(f"  không đo được: {d['reason']}")
+    else:
+        L.append("  theo agent: " + (", ".join(f"{k} {v}" for k, v in d["value"]["by_agent"].items()) or "không có"))
+        L.append("  theo loại: " + (", ".join(f"{k} {v}" for k, v in d["value"]["by_kind"].items()) or "không có"))
+    return "\n".join(L)
+
+
+def cmd_stats(a):
+    try:
+        since = parse_when(a.since) if a.since else 0
+        until = parse_when(a.until) if a.until else now()
+    except ValueError as e:
+        print(f"mem: {e}", file=sys.stderr)
+        return 2
+    if since >= until:
+        print("mem: --since phải nhỏ hơn --until.", file=sys.stderr)
+        return 2
+    registry = load_registry()
+    names = {p.get("name") for p in registry.get("projects", [])}
+    if a.project and a.project not in names:
+        print(f"mem: dự án {a.project!r} không có trong {registry_path()}.", file=sys.stderr)
+        return 2
+    rep = build_stats(claude_projects_root(), since, until, project=a.project, registry=registry)
+    print(json.dumps(rep, ensure_ascii=False, indent=1) if a.json else render_stats(rep))
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="mem", description="Trí nhớ làm việc cho agent")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1182,12 +2074,17 @@ def main(argv=None):
     sub.add_parser("where", help="in dự án và luồng việc của thư mục hiện tại")
     p = sub.add_parser("register", help="thêm dự án vào bảng dự án → bank")
     p.add_argument("dir", nargs="?", help="thư mục dự án (mặc định: thư mục hiện tại)")
+    p = sub.add_parser("stats", help="đo số liệu mốc G3/G4 và an toàn (chỉ đọc)")
+    p.add_argument("--since", metavar="NGÀY", help="YYYY-MM-DD hoặc ISO 8601; mặc định: từ đầu")
+    p.add_argument("--until", metavar="NGÀY", help="không gồm mốc này; mặc định: bây giờ")
+    p.add_argument("--project", metavar="TÊN", help="chỉ đo phiên và ghi chú của dự án này")
+    p.add_argument("--json", action="store_true", help="in JSON thay cho văn bản")
     sub.add_parser("gc", help="dọn hết hạn và sao lưu ngay")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "serve":
             serve(sys.stdin, sys.stdout)
-        elif a.cmd in ("promote", "doctor", "where", "register"):
+        elif a.cmd in ("promote", "doctor", "where", "register", "stats"):
             return globals()["cmd_" + a.cmd](a)
         elif a.cmd == "gc":
             with Store() as store:
